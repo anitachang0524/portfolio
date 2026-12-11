@@ -14,6 +14,7 @@
 <link rel="icon" href="icon-192.png">
 <style>[hidden]{display:none!important}img{max-width:100%}</style>
 <title>投資組合</title>
+<meta name="claude:search" content="個人投資組合記帳 App：記錄股票、基金、配息、借券與資金異動，自動計算持股損益、可投資餘額、資產配置與逐檔再平衡建議，並有每日總資產與年度統計。手機分頁介面，示範模式使用範例資料。">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
@@ -142,7 +143,7 @@ input.inp::placeholder{color:var(--muted);opacity:.75}
 nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:25;background:color-mix(in srgb,var(--surface) 92%,transparent);
   backdrop-filter:saturate(1.4) blur(14px);-webkit-backdrop-filter:saturate(1.4) blur(14px);border-top:1px solid var(--line);
   padding-bottom:env(safe-area-inset-bottom,0px);padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
-nav.tabs .in{max-width:880px;margin:0 auto;display:grid;grid-template-columns:repeat(5,1fr)}
+nav.tabs .in{max-width:880px;margin:0 auto;display:grid;grid-template-columns:repeat(6,1fr)}
 nav.tabs button{border:0;background:none;padding:8px 0 7px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted)}
 nav.tabs button svg{width:22px;height:22px}
 nav.tabs button.on{color:var(--accent);font-weight:600}
@@ -153,7 +154,13 @@ nav.tabs button.on{color:var(--accent);font-weight:600}
 @media (min-width:700px){.sheet-bg{align-items:center}.sheet{border-radius:18px;padding-bottom:20px}}
 .sheet h3{margin:0 0 12px;font-size:17px;display:flex;align-items:center;gap:8px}
 .sheet h3 .x{margin-left:auto}
-.form{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px}
+.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+input.inp[type="date"]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;min-height:42px;text-align:left}
+input.inp[type="date"]::-webkit-date-and-time-value{text-align:left}
+input.inp.tgt-in{width:72px;text-align:right;padding:6px 8px;font-size:14px}
+.act-buy{color:var(--up);font-weight:600}.act-sell{color:var(--down);font-weight:600}
+.infobox{background:var(--surface-2);border-radius:12px;padding:12px 14px;font-size:13.5px;margin-bottom:12px;line-height:1.55}
+.infobox .h{font-weight:600;margin-bottom:4px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .form .f{display:flex;flex-direction:column;gap:4px;min-width:0}
 .form .f.full{grid-column:1/-1}
 .form label{font-size:12.5px;color:var(--muted)}
@@ -184,7 +191,9 @@ nav.tabs button.on{color:var(--accent);font-weight:600}
 <script>
 'use strict';
 /* ================= 基本工具 ================= */
-const TABLES = ['accounts','trades','fund_trades','funds','dividends','lending','cash_flows','loans','symbols','targets','params','prices'];
+const TABLES = ['accounts','trades','fund_trades','funds','dividends','lending','cash_flows','loans','symbols','targets','params','prices','year_end','snapshots','daily'];
+/* 訪客模式：填入你的 Apps Script /exec 網址（不含金鑰）。沒連線的人按重新整理時讀每日存檔報價；空字串＝停用 */
+const PUBLIC_QUOTES_URL = '';
 const $ = s => document.querySelector(s);
 const num = v => { if (v === '' || v === null || v === undefined) return 0; const n = Number(String(v).replace(/,/g,'')); return isFinite(n) ? n : 0; };
 const blank = v => v === '' || v === null || v === undefined;
@@ -197,7 +206,19 @@ const today = () => dstr(new Date());
 const addMonths = (s, m) => { const [y,mo,d] = s.split('-').map(Number); const dt = new Date(y, mo-1+m, d); return dstr(dt); };
 const monthsBetween = (a, b) => { if (!a || !b || b < a) return 0; const [ay,am,ad] = a.split('-').map(Number), [by,bm,bd] = b.split('-').map(Number); return (by-ay)*12 + (bm-am) - (bd < ad ? 1 : 0); };
 const nf = (n, d=0) => Number(n || 0).toLocaleString('zh-TW', {minimumFractionDigits:d, maximumFractionDigits:d});
-const money = (n, cur='TWD') => (cur === 'USD' ? 'US$' + nf(n, 2) : nf(Math.round(n)));
+const CUR_SIGN = { USD:'US$', GBP:'£', EUR:'€', JPY:'¥', HKD:'HK$' };
+const CURS = ['TWD','USD','GBP','EUR','JPY','HKD'];
+const money = (n, cur='TWD') => (!cur || cur === 'TWD') ? nf(Math.round(n)) : cur === 'JPY' ? '¥' + nf(Math.round(n)) : (CUR_SIGN[cur] || cur + ' ') + nf(n, 2);
+const FX_DEFAULT = { USD: 32, GBP: 41, EUR: 35, JPY: 0.21, HKD: 4.1 };
+/** 1 單位外幣＝多少台幣（取最近一次報價，沒有就用預設值） */
+function rateOf(cur) {
+  if (!cur || cur === 'TWD') return 1;
+  const p = DB.prices['FX|' + cur + 'TWD']; if (p && num(p.price)) return num(p.price);
+  if (cur === 'USD') return num(kv('params').fx_fallback) || FX_DEFAULT.USD;
+  return FX_DEFAULT[cur] || 1;
+}
+/** 金額換幣：fromRate／toRate 是各自 1 單位＝多少台幣 */
+const convert = (amount, fromRate, toRate) => amount * (fromRate || 1) / (toRate || 1);
 const signed = (n, cur='TWD') => (n > 0 ? '+' : n < 0 ? '−' : '') + money(Math.abs(n), cur);
 const pct = (n, d=1) => (isFinite(n) ? (n*100).toFixed(d) + '%' : '—');
 const spct = n => (n > 0 ? '+' : n < 0 ? '−' : '') + pct(Math.abs(n));
@@ -234,6 +255,18 @@ function assetClass(market, symbol) {
   const o = symOverride(market, symbol); if (o && o.asset_class) return o.asset_class;
   return market === 'TW' && String(symbol).toUpperCase().endsWith('B') ? '債' : '股';
 }
+function symRegion(market, symbol) {
+  const o = symOverride(market, symbol); if (o && o.region) return o.region;
+  return market === 'TW' ? '台' : market === 'US' ? '美' : '全球';
+}
+function symCurrency(market, symbol) {
+  if (market === 'TW') return 'TWD';
+  if (market === 'US') return 'USD';
+  const o = symOverride(market, symbol); if (o && o.currency) return o.currency;
+  const p = DB.prices[`${market}|${String(symbol).toUpperCase()}`]; if (p && p.currency) return p.currency;
+  const t = rows('trades').find(x => x.market === market && String(x.symbol).toUpperCase() === String(symbol).toUpperCase() && x.currency);
+  return t ? t.currency : 'USD';
+}
 function symName(market, symbol) {
   const o = symOverride(market, symbol); if (o && o.name) return o.name;
   const p = DB.prices[`${market}|${symbol}`]; return (p && p.name) || symbol;
@@ -252,7 +285,9 @@ function deriveTrade(t, P, fxNow) {
   else {
     const rate = acct && !blank(acct.fee_rate) ? num(acct.fee_rate) : (tw ? num(P.tw_fee_rate) : 0);
     const disc = acct && !blank(acct.fee_discount) ? num(acct.fee_discount) : 1;
-    const min = acct && !blank(acct.fee_min) ? num(acct.fee_min) : (tw ? num(P.tw_fee_min) : 0);
+    let min = acct && !blank(acct.fee_min) ? num(acct.fee_min) : (tw ? num(P.tw_fee_min) : 0);
+    const tcur = t.market === 'INTL' ? (t.currency || symCurrency('INTL', t.symbol)) : (tw ? 'TWD' : 'USD'), acur = (acct && acct.currency) || 'TWD';
+    if (acct && !blank(acct.fee_min) && acur !== tcur) min = convert(min, rateOf(acur), tcur === 'TWD' ? 1 : (num(t.fx_rate) || rateOf(tcur)));
     const raw = gross * rate * disc;
     fee = Math.max(min, tw ? Math.floor(raw) : round2(raw));
   }
@@ -264,15 +299,15 @@ function deriveTrade(t, P, fxNow) {
     tax = Math.floor(gross * r);
   }
   const total = t.side === 'buy' ? gross + fee : gross - fee - tax;
-  const cur = tw ? 'TWD' : 'USD';
-  const fx = cur === 'USD' ? (num(t.fx_rate) || fxNow) : 1;
+  const cur = t.market === 'INTL' ? (t.currency || symCurrency('INTL', t.symbol)) : (tw ? 'TWD' : 'USD');
+  const fx = cur === 'TWD' ? 1 : (num(t.fx_rate) || rateOf(cur));
   return { ...t, qty, price, gross, fee, tax, total, cur, fx, twd: total * fx, key: `${t.market}|${String(t.symbol).toUpperCase()}`, symbol: String(t.symbol).toUpperCase() };
 }
 
 function compute() {
   const P = kv('params'), T = kv('targets');
-  const fxNow = num(DB.prices['FX|USDTWD'] && DB.prices['FX|USDTWD'].price) || num(P.fx_fallback) || 32;
-  const fxOf = cur => cur === 'USD' ? fxNow : 1;
+  const fxNow = rateOf('USD');
+  const fxOf = cur => rateOf(cur);
   const td = today(), year = td.slice(0,4), elapsed = Number(td.slice(5,7));
   const accounts = rows('accounts').sort((a,b) => num(a.sort) - num(b.sort) || String(a.name).localeCompare(b.name));
   const funds = rows('funds');
@@ -282,7 +317,7 @@ function compute() {
   const fundTrades = rows('fund_trades').map(t => {
     const f = fundById[t.fund_id] || {}; const units = num(t.units), nav = num(t.nav), fee = num(t.fee);
     const total = t.side === 'sub' ? units*nav + fee : units*nav - fee;
-    const cur = f.currency || 'TWD'; const fx = cur === 'USD' ? (num(t.fx_rate) || fxNow) : 1;
+    const cur = f.currency || 'TWD'; const fx = cur === 'TWD' ? 1 : (num(t.fx_rate) || rateOf(cur));
     return { ...t, units, nav, fee, total, cur, fx, twd: total*fx };
   });
 
@@ -294,16 +329,23 @@ function compute() {
 
   const dividends = rows('dividends').map(d => {
     const isFund = d.kind === 'fund'; const f = isFund ? (fundById[d.fund_id] || {}) : null;
-    const cur = isFund ? (f.currency || 'TWD') : (d.market === 'US' ? 'USD' : 'TWD');
+    const cur = isFund ? (f.currency || 'TWD') : symCurrency(d.market, d.symbol);
     const qty = !blank(d.qty_override) ? num(d.qty_override) : (isFund ? unitsBefore(d.fund_id, d.account_id, d.ex_date) : qtyBefore(d.market, d.symbol, d.account_id, d.ex_date));
-    const gross = qty * num(d.per_share);
     const twStock = !isFund && d.market === 'TW';
-    const nhi = !blank(d.nhi) ? num(d.nhi) : (twStock && gross >= num(P.nhi_min) ? Math.round(gross * num(P.nhi_rate)) : 0);
-    const wht = !blank(d.withholding) ? num(d.withholding) : (!isFund && d.market === 'US' ? round2(gross * num(P.us_wht)) : 0);
-    const remit = !blank(d.remit_fee) ? num(d.remit_fee) : (twStock && gross > 0 ? num(P.remit_fee) : 0);
-    const net = gross - nhi - wht - remit;
-    const fx = cur === 'USD' ? (num(d.fx_rate) || fxNow) : 1;
-    return { ...d, symbol: String(d.symbol || '').toUpperCase(), qty, gross, nhi, wht, remit, net, cur, fx, twd: net*fx, pay: d.pay_date || d.ex_date };
+    let gross, nhi, wht, remit, net;
+    if (!blank(d.amount)) {            // 直接輸入實領金額：不自動扣，只計手動填的扣項
+      nhi = num(d.nhi); wht = num(d.withholding); remit = num(d.remit_fee);
+      net = num(d.amount); gross = net + nhi + wht + remit;
+    } else {
+      gross = qty * num(d.per_share);
+      nhi = !blank(d.nhi) ? num(d.nhi) : (twStock && gross >= num(P.nhi_min) ? Math.round(gross * num(P.nhi_rate)) : 0);
+      wht = !blank(d.withholding) ? num(d.withholding) : (!isFund && d.market === 'US' ? round2(gross * num(P.us_wht)) : 0);
+      remit = !blank(d.remit_fee) ? num(d.remit_fee) : (twStock && gross > 0 ? num(P.remit_fee) : 0);
+      net = gross - nhi - wht - remit;
+    }
+    const fx = cur === 'TWD' ? 1 : (num(d.fx_rate) || rateOf(cur));
+    return { ...d, symbol: String(d.symbol || '').toUpperCase(), qty, gross, nhi, wht, remit, net, cur, fx, twd: net*fx, pay: d.pay_date || d.ex_date,
+      perShare: !blank(d.per_share) ? num(d.per_share) : (qty ? gross / qty : 0) };
   });
   const lending = rows('lending').map(l => { const net = num(l.gross) - num(l.fee) - num(l.tax); return { ...l, symbol: String(l.symbol).toUpperCase(), net, twd: net }; });
 
@@ -311,11 +353,11 @@ function compute() {
   function buildHoldings(acctId) {
     const H = {};
     trades.filter(t => !acctId || t.account_id === acctId).forEach(t => {
-      const h = H[t.key] || (H[t.key] = { key: t.key, market: t.market, symbol: t.symbol, buyQty:0, buyCost:0, sellQty:0, sellNet:0 });
+      const h = H[t.key] || (H[t.key] = { key: t.key, market: t.market, symbol: t.symbol, cur: t.cur, buyQty:0, buyCost:0, sellQty:0, sellNet:0 });
       if (t.side === 'buy') { h.buyQty += t.qty; h.buyCost += t.total; } else { h.sellQty += t.qty; h.sellNet += t.total; }
     });
     return Object.values(H).map(h => {
-      const cur = h.market === 'US' ? 'USD' : 'TWD';
+      const cur = h.cur;
       const avg = h.buyQty ? h.buyCost / h.buyQty : 0;
       const qty = h.buyQty - h.sellQty, cost = qty * avg;
       const q = quotePrice(h.market, h.symbol);
@@ -329,7 +371,8 @@ function compute() {
       return { ...h, cur, avg, qty, cost, price, priced: price !== null, manual: q && q.manual, mv, unreal, realized, div, lend,
         totalPL: unreal + realized + div + lend, ret: cost ? unreal / cost : 0, retAll: h.buyCost ? (unreal + realized + div + lend) / h.buyCost : 0,
         fx, mvTWD: mv*fx, costTWD: cost*fx, unrealTWD: unreal*fx, realizedTWD: realized*fx,
-        name: symName(h.market, h.symbol), cls: assetClass(h.market, h.symbol) };
+        name: symName(h.market, h.symbol), cls: assetClass(h.market, h.symbol), region: symRegion(h.market, h.symbol),
+        chg: q && !q.manual && num((DB.prices[h.key] || {}).prev_close) ? price / num(DB.prices[h.key].prev_close) - 1 : null };
     }).sort((a,b) => b.mvTWD - a.mvTWD);
   }
   const holdings = buildHoldings('');
@@ -352,7 +395,8 @@ function compute() {
   const bal = {}; accounts.forEach(a => bal[a.id] = 0);
   const add = (id, amount, cur, fx) => {
     const a = DB.accounts[id]; if (!a || a.deleted === '1') return;
-    let v = amount; if ((a.currency || 'TWD') !== cur) v = a.currency === 'TWD' ? amount * fx : amount / (fx || fxNow);
+    const ac = a.currency || 'TWD';
+    let v = amount; if (ac !== cur) v = convert(amount, cur === 'TWD' ? 1 : fx, rateOf(ac));
     bal[id] = (bal[id] || 0) + v;
   };
   trades.forEach(t => add(t.account_id, t.side === 'buy' ? -t.total : t.total, t.cur, t.fx));
@@ -362,10 +406,13 @@ function compute() {
   const flows = rows('cash_flows').map(c => {
     const from = DB.accounts[c.from_account_id], to = DB.accounts[c.to_account_id];
     const fromCur = from ? from.currency : 'TWD', toCur = to ? to.currency : 'TWD';
-    const fx = num(c.fx_rate) || fxNow;
+    const foreign = fromCur === 'TWD' ? toCur : fromCur;          // 換匯匯率＝外幣兌台幣
+    const fx = num(c.fx_rate) || rateOf(foreign);
     let amtTo = num(c.amount_to);
     if (c.type === 'deposit' && !amtTo) amtTo = num(c.amount_from);
-    if (c.type === 'transfer' && !amtTo) amtTo = fromCur === toCur ? num(c.amount_from) : (fromCur === 'TWD' ? num(c.amount_from) / fx : num(c.amount_from) * fx);
+    if (c.type === 'transfer' && !amtTo) amtTo = fromCur === toCur ? num(c.amount_from)
+      : fromCur === 'TWD' ? num(c.amount_from) / fx : toCur === 'TWD' ? num(c.amount_from) * fx
+      : convert(num(c.amount_from), rateOf(fromCur), rateOf(toCur));
     if (c.type === 'deposit') bal[c.to_account_id] = (bal[c.to_account_id] || 0) + amtTo;
     if (c.type === 'withdraw') bal[c.from_account_id] = (bal[c.from_account_id] || 0) - num(c.amount_from);
     if (c.type === 'transfer') { bal[c.from_account_id] = (bal[c.from_account_id] || 0) - num(c.amount_from); bal[c.to_account_id] = (bal[c.to_account_id] || 0) + amtTo; }
@@ -383,6 +430,8 @@ function compute() {
       div: divTWD(d => d.kind !== 'fund' && d.market === 'TW'), lend: lending.reduce((s,l) => s + l.twd, 0) },
     { name:'美股', cost: sum(byMkt('US'),'costTWD'), mv: sum(byMkt('US'),'mvTWD'), unreal: sum(byMkt('US'),'unrealTWD'), realized: sum(byMkt('US'),'realizedTWD'),
       div: divTWD(d => d.kind !== 'fund' && d.market === 'US'), lend: 0 },
+    ...(byMkt('INTL').length || dividends.some(d => d.kind !== 'fund' && d.market === 'INTL') ? [{ name:'其他市場', cost: sum(byMkt('INTL'),'costTWD'), mv: sum(byMkt('INTL'),'mvTWD'),
+      unreal: sum(byMkt('INTL'),'unrealTWD'), realized: sum(byMkt('INTL'),'realizedTWD'), div: divTWD(d => d.kind !== 'fund' && d.market === 'INTL'), lend: 0 }] : []),
     { name:'基金', cost: sum(fundHoldings,'costTWD'), mv: sum(fundHoldings,'mvTWD'), unreal: sum(fundHoldings,'unrealTWD'), realized: sum(fundHoldings,'realizedTWD'),
       div: divTWD(d => d.kind === 'fund'), lend: 0 },
   ].map(r => ({ ...r, total: r.unreal + r.realized + r.div + r.lend }));
@@ -440,36 +489,39 @@ function compute() {
     });
     return { title, total, items, flagged: items.some(i => i.flag) };
   };
-  const twVal = sum(byMkt('TW'),'mvTWD') + fundHoldings.filter(f => f.region === '台').reduce((s,f) => s + f.mvTWD, 0);
-  const usVal = sum(byMkt('US'),'mvTWD') + fundHoldings.filter(f => f.region === '美').reduce((s,f) => s + f.mvTWD, 0);
+  const twVal = holdings.filter(h => h.region === '台').reduce((s,h) => s + h.mvTWD, 0) + fundHoldings.filter(f => f.region === '台').reduce((s,f) => s + f.mvTWD, 0);
+  const usVal = holdings.filter(h => h.region === '美').reduce((s,h) => s + h.mvTWD, 0) + fundHoldings.filter(f => f.region === '美').reduce((s,f) => s + f.mvTWD, 0);
   const stVal = holdings.filter(h => h.cls === '股').reduce((s,h) => s + h.mvTWD, 0) + fundHoldings.filter(f => f.asset_class !== '債').reduce((s,f) => s + f.mvTWD, 0);
   const bdVal = holdings.filter(h => h.cls === '債').reduce((s,h) => s + h.mvTWD, 0) + fundHoldings.filter(f => f.asset_class === '債').reduce((s,f) => s + f.mvTWD, 0);
   const alloc = [
     group('台股 / 美股', [{ label:'台股', value: twVal, target: num(T.tw_pct), color:'var(--accent)' }, { label:'美股', value: usVal, target: num(T.us_pct), color:'var(--warn)' }]),
     group('股 / 債', [{ label:'股', value: stVal, target: num(T.stock_pct), color:'var(--accent)' }, { label:'債', value: bdVal, target: num(T.bond_pct), color:'var(--muted)' }]),
   ];
-  const globalFunds = fundHoldings.filter(f => f.region === '全球').reduce((s,f) => s + f.mvTWD, 0);
+  const globalFunds = fundHoldings.filter(f => f.region !== '台' && f.region !== '美').reduce((s,f) => s + f.mvTWD, 0)
+    + holdings.filter(h => h.region !== '台' && h.region !== '美').reduce((s,h) => s + h.mvTWD, 0);
+  const fundMvTWD = sum(fundHoldings, 'mvTWD');
 
   const totalAssets = mvTWD + cashTWD;
   return { P, T, fxNow, accounts, funds, trades, fundTrades, dividends, lending, flows, holdings, buildHoldings, fundHoldings,
     cash, cashTWD, pl, plSum, buyTWD, sellTWD, incomeTWD, cumPL, cumRet, loans, loanSum, invest, alloc, band, globalFunds,
-    totalAssets, netAssets: totalAssets - loanSum.principal, mvTWD };
+    totalAssets, netAssets: totalAssets - loanSum.principal, mvTWD, fundMvTWD };
 }
 
 /* ================= 渲染：共用 ================= */
 const ICONS = {
+  year:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M8 3v4M16 3v4"/><path d="M8 17v-3M12 17v-5M16 17v-2"/>',
   home:'<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>',
   hold:'<path d="M4 19V9"/><path d="M10 19V5"/><path d="M16 19v-7"/><path d="M22 19H2"/>',
   rec:'<path d="M12 5v14"/><path d="M5 12h14"/>',
   cash:'<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/><path d="M16 15h2"/>',
   set:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
 };
-const TABDEF = [['home','總覽'],['hold','持股'],['rec','紀錄'],['cash','資金'],['set','設定']];
+const TABDEF = [['home','總覽'],['hold','持股'],['year','年度'],['rec','紀錄'],['cash','資金'],['set','設定']];
 function renderTabs() {
   $('#tabs').innerHTML = TABDEF.map(([k,l]) => `<button data-tab="${k}" class="${UI.tab === k ? 'on' : ''}" aria-label="${l}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>${l}</button>`).join('');
 }
 function stampText() {
-  if (!CFG.lastQuote) return connected() ? '尚未更新股價' : '示範模式';
+  if (!CFG.lastQuote) return connected() ? '尚未更新股價' : PUBLIC_QUOTES_URL ? '訪客模式' : '示範模式';
   const d = new Date(CFG.lastQuote);
   return `股價 ${pad(d.getMonth()+1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
@@ -479,8 +531,9 @@ function render() {
   renderTabs();
   $('#ttl').textContent = TABDEF.find(t => t[0] === UI.tab)[1];
   $('#stamp').textContent = stampText();
-  const pages = { home: pageHome, hold: pageHold, rec: pageRec, cash: pageCash, set: pageSet };
+  const pages = { home: pageHome, hold: pageHold, year: pageYear, rec: pageRec, cash: pageCash, set: pageSet };
   const banner = connected() ? (OUTBOX.length ? `<div class="banner"><b>待上傳</b><span>${OUTBOX.length} 筆變更尚未同步，連上網路後按右上角重新整理。</span></div>` : '')
+    : PUBLIC_QUOTES_URL ? `<div class="banner"><b>訪客模式</b><span>資料只存在這台裝置；按右上角載入每日存檔報價（非即時）。持有人到「設定 → 連線」填入網址與金鑰後改用雲端資料。</span></div>`
     : `<div class="banner"><b>示範模式</b><span>畫面上是範例資料與範例價格。到「設定 → 連線」填入 Apps Script 網址與金鑰後，改用你的資料。</span></div>`;
   $('#page').innerHTML = banner + pages[UI.tab]();
 }
@@ -504,7 +557,7 @@ function pageHome() {
       <div><div class="k">累計投報率</div><div class="v ${cls(r.cumRet)}">${spct(r.cumRet)}</div></div>
     </div>
     <div class="suggest" style="margin-top:12px">
-      總資產 ${money(r.totalAssets)} ＝ 股票市值 ${money(r.plSum.mv - r.pl[2].mv)} ＋ 基金市值 ${money(r.pl[2].mv)} ＋ 帳戶現金 <span class="${r.cashTWD < 0 ? 'up' : ''}">${money(r.cashTWD)}</span>
+      總資產 ${money(r.totalAssets)} ＝ 股票市值 ${money(r.plSum.mv - r.fundMvTWD)} ＋ 基金市值 ${money(r.fundMvTWD)} ＋ 帳戶現金 <span class="${r.cashTWD < 0 ? 'up' : ''}">${money(r.cashTWD)}</span>
       <span class="muted">（美元以 USD/TWD ${r.fxNow.toFixed(3)} 換算${!connected() || (DB.prices['FX|USDTWD'] && DB.prices['FX|USDTWD'].fetched_at) ? '' : '，<b class="up">未取得即時匯率，使用備用匯率</b>'}）</span>
     </div>
     ${r.cash.some(a => a.bal < 0) ? `<div class="confirm" style="background:var(--warn-soft)"><span><b>帳戶現金是負數，總資產因此偏低。</b>交易已扣款但還沒記入金：到「資金」對每個帳戶按「餘額校正」，輸入券商顯示的現金餘額。</span><button class="btn sm" data-tab="cash">前往資金</button></div>` : ''}
@@ -532,7 +585,7 @@ function pageHome() {
 
   const allocCard = `<section class="card"><h2>資產配置與再平衡<span class="sub">容許 ±${nf(r.band*100)}%，不含現金</span></h2>
     <div class="alloc">${r.alloc.map(allocBlock).join('')}</div>
-    ${r.globalFunds ? `<p class="hint">全球型基金 ${money(r.globalFunds)} 不計入台美比。</p>` : ''}
+    ${r.globalFunds ? `<p class="hint">區域為「全球」的基金與標的 ${money(r.globalFunds)} 不計入台美比（可在代號覆寫改區域）。</p>` : ''}
     <div style="margin-top:14px"><div class="newmoney"><input class="inp" id="newMoney" inputmode="numeric" placeholder="輸入這次要投入的金額" value="${esc(UI.newMoney)}"><button class="btn" data-act="calcNew">試算分配</button></div>
     <div id="newMoneyOut">${newMoneyOut()}</div></div></section>`;
 
@@ -561,11 +614,11 @@ function pageHome() {
     </div>
     <p class="hint">借款部位以組合累計投報率估算；覆蓋倍數＝近 12 個月配息與借券 ÷ 年利息，≥ 1 代表現金流足以付息。</p></section>` : '';
 
-  return hero + `<div class="grid2">${cashCard}${allocCard}</div>` + investCard + plCard + loanCard;
+  return hero + `<div class="grid2">${cashCard}${allocCard}</div>` + tickerCard(r) + investCard + plCard + loanCard;
 }
 
 function investChart(iv) {
-  const W = 680, H = 230, L = 52, Rr = 12, Tp = 18, B = 30;
+  const W = 420, H = 210, L = 44, Rr = 8, Tp = 18, B = 28;
   const vals = iv.months;
   const maxV = Math.max(iv.target || 0, ...vals, 1), minV = Math.min(0, ...vals);
   const span = (maxV - minV) * 1.12 || 1;
@@ -611,6 +664,401 @@ function newMoneyOut() {
   }).join('')}</div>`;
 }
 
+const ETF_INFO_RAW = {
+  "VT": {
+    desc: "一檔買進全球股市，被動追蹤指數。",
+    invest: "FTSE Global All Cap Index：已開發與新興市場（含美國）的股票",
+    exchange: "美國 NYSE Arca", risk: "中高",
+    riskNote: "全部是股票，會隨全球股市大幅漲跌；含新興市場，非美元部位有匯率風險。",
+  },
+  "VALU.L": {
+    desc: "投資全球股市的 UCITS ETF，美元級別，股息不配出、直接再投入（累積型）。",
+    invest: "FTSE Global All Cap Index：已開發與新興市場的大、中、小型股",
+    exchange: "英國倫敦證交所 LSE", risk: "中高",
+    riskNote: "全部是股票，會隨全球股市大幅漲跌；有多國匯率風險。",
+  },
+  "006208.TW": {
+    desc: "富邦台50，一次持有台股市值前 50 大公司，半年配息。",
+    invest: "臺灣50指數的成分股",
+    exchange: "臺灣證券交易所", risk: "高",
+    riskNote: "只投資台股；台積電占比超過五成，單一公司與科技半導體產業集中度高。與 0050 追蹤同一指數，兩者同時持有不會增加分散效果。",
+  },
+  "0050.TW": {
+    desc: "元大台灣50，一次持有台股市值前 50 大公司。",
+    invest: "臺灣50指數（FTSE TWSE Taiwan 50 Index）的成分股",
+    exchange: "臺灣證券交易所", risk: "高",
+    riskNote: "只投資台股，無法靠分散避開台股整體下跌；權值股集中度高。與 006208 追蹤同一指數，兩者同時持有不會增加分散效果。",
+  },
+  "VGIT": {
+    desc: "美國中期公債 ETF。",
+    invest: "Bloomberg U.S. Treasury 3-10 Year Bond Index：剩餘年期 3～10 年的美國公債",
+    exchange: "美國 Nasdaq", risk: "中",
+    riskNote: "美國公債信用風險低，但利率上升時價格會下跌；以台幣衡量有美元匯率風險。",
+  },
+  "00865B.TW": {
+    desc: "國泰美國短期公債 ETF，不配息。",
+    invest: "彭博美國短期公債指數：剩餘年期 1 年以下的美國公債",
+    exchange: "臺灣證券交易所（台幣交易）", risk: "低",
+    riskNote: "天期短，利率造成的價格波動小；雖用台幣交易，資產是美元，匯率變動會直接影響報酬。",
+  },
+  "IBIT": {
+    desc: "追蹤比特幣價格的信託，在美股市場交易。不是依美國 1940 年投資公司法註冊的基金。",
+    invest: "比特幣（參考 CME CF Bitcoin Reference Rate – New York Variant）",
+    exchange: "美國 Nasdaq", risk: "極高",
+    riskNote: "單一資產、價格波動劇烈，可能虧損本金；另有大戶拋售、駭客入侵與市場情緒等風險。",
+  },
+  "BNDX": {
+    desc: "美國以外的全球投資等級債券 ETF，匯率避險回美元。",
+    invest: "Bloomberg Global Aggregate ex-USD Float Adjusted RIC Capped Index（美元避險）",
+    exchange: "美國 Nasdaq", risk: "中",
+    riskNote: "有利率與信用風險；避險未必完全抵銷各國匯率變動，且以台幣衡量仍有美元匯率風險。",
+  },
+  "VNQ": {
+    desc: "美國不動產類股 ETF。",
+    invest: "MSCI US Investable Market Real Estate 25/50 Index：美國不動產類股",
+    exchange: "美國 NYSE Arca", risk: "高",
+    riskNote: "集中在單一產業，對利率與房市景氣敏感，價格波動大。",
+  },
+  "BND": {
+    desc: "美國整體債券市場 ETF。",
+    invest: "Bloomberg U.S. Aggregate Float Adjusted Index：美元計價、固定利率的投資等級應稅債券",
+    exchange: "美國 Nasdaq", risk: "中",
+    riskNote: "利率上升時價格下跌，另有信用風險；以台幣衡量有美元匯率風險。",
+  },
+  "0056.TW": {
+    desc: "元大高股息，挑選預測現金股利殖利率較高的台股，季配息。",
+    invest: "臺灣高股息指數的 50 檔成分股（自市值前 150 大中篩選）",
+    exchange: "臺灣證券交易所", risk: "高",
+    riskNote: "只投資台股，會隨台股漲跌；高股息不代表保本或固定配息，配息來源可能含收益平準金。與 0050、006208 的成分股可能重疊。",
+  },
+  "2412.TW": {
+    stock: true,
+    desc: "中華電信，台灣最大的綜合電信業者。",
+    invest: "固網、行動通信、寬頻上網，以及雲端、資安、資料中心等企業資通訊服務",
+    exchange: "臺灣證券交易所", risk: "中高",
+    riskNote: "單一公司股票；電信業需求相對穩定，但有同業競爭、資本支出與法規管制風險。",
+  },
+  "3045.TW": {
+    stock: true,
+    desc: "台灣大哥大，經營電信與零售電商（momo）。",
+    invest: "行動通信與企業服務等電信業務，以及以 momo 為主的零售業務",
+    exchange: "臺灣證券交易所", risk: "中高",
+    riskNote: "單一公司股票；有電信同業競爭，零售電商營收占比高但利潤較薄。",
+  },
+  "9930.TW": {
+    stock: true,
+    desc: "中聯資源，將煉鋼爐石等再利用的綠能環保公司，中鋼為母公司。",
+    invest: "高爐石粉與高爐水泥的製造銷售、資源再生與廢棄物清理",
+    exchange: "臺灣證券交易所", risk: "高",
+    riskNote: "單一公司股票；需求受公共工程與廠房建設景氣影響，爐石等業務與中鋼關係密切。",
+  },
+  "1264.TWO": {
+    stock: true,
+    desc: "德麥，烘焙原料供應商。",
+    invest: "進口與銷售烘焙原料、乳製品、烘焙食品、包材與器具，並生產預拌粉",
+    exchange: "臺灣櫃買中心", risk: "高",
+    riskNote: "單一公司股票且規模較小；受原料價格、匯率、食品安全與餐飲烘焙景氣影響。",
+  },
+  "6803.TWO": {
+    stock: true,
+    desc: "崑鼎（崑鼎綠能環保），中鼎集團旗下的環保公司。",
+    invest: "焚化發電廠投資與操作營運、廢棄物清運處理、太陽能發電等",
+    exchange: "臺灣櫃買中心", risk: "中高",
+    riskNote: "單一公司股票；營運依賴焚化廠等合約的取得與續約，並受環保法規與設備運轉狀況影響。",
+  },
+};
+
+const RISK_CLS = { '低': 'ok', '中': 'acc', '中高': 'warn', '高': 'bad', '極高': 'bad' };
+function etfInfo(market, symbol) {
+  const s = String(symbol).toUpperCase();
+  return market === 'TW' ? (ETF_INFO_RAW[s + '.TW'] || ETF_INFO_RAW[s + '.TWO']) : ETF_INFO_RAW[s];
+}
+function infoBox(market, symbol) {
+  const i = etfInfo(market, symbol); if (!i) return '';
+  return `<div class="infobox"><div class="h">${esc(symbol)}<span class="pill ${RISK_CLS[i.risk] || 'acc'}">風險 ${esc(i.risk)}</span><span class="muted" style="font-weight:400">${esc(i.exchange)}</span></div>
+    <div>${esc(i.desc)}</div><div class="muted">投資範圍：${esc(i.invest)}</div><div class="muted">${esc(i.riskNote)}</div>
+    <div class="muted" style="font-size:11.5px;margin-top:4px">風險等級為簡化分級，非官方 RR 等級。</div></div>`;
+}
+
+/* ================= 逐檔目標與再平衡 ================= */
+function tickerPlan(r, M) {
+  const items = [];
+  r.holdings.filter(h => h.qty > 0).forEach(h => { const o = symOverride(h.market, h.symbol) || {};
+    items.push({ kind:'sym', key: h.key, market: h.market, symbol: h.symbol, name: h.name, value: h.mvTWD, unitTWD: h.priced ? h.price * h.fx : 0, target: num(o.target_pct), unit:'股', dp: h.qty % 1 ? 4 : 0, chg: h.chg }); });
+  r.fundHoldings.filter(f => f.units > 0).forEach(f => items.push({ kind:'fund', key: 'FUND|' + f.id, id: f.id, name: f.name, value: f.mvTWD, unitTWD: f.nav * f.fx, target: num(f.target_pct), unit:'單位', dp: 2 }));
+  rows('symbols').filter(o => num(o.target_pct) > 0).forEach(o => { const k = `${o.market}|${String(o.symbol).toUpperCase()}`;
+    if (items.some(i => i.key === k)) return; const q = quotePrice(o.market, o.symbol);
+    items.push({ kind:'sym', key: k, market: o.market, symbol: String(o.symbol).toUpperCase(), name: symName(o.market, o.symbol), value: 0,
+      unitTWD: q ? q.price * rateOf(symCurrency(o.market, o.symbol)) : 0, target: num(o.target_pct), unit:'股', dp: 0, planned: true }); });
+  const total = items.reduce((s, i) => s + i.value, 0), plan = total + (M || 0);
+  const targetSum = items.reduce((s, i) => s + i.target, 0);
+  items.forEach(i => {
+    i.pct = total ? i.value / total : 0; i.dev = i.pct - i.target / 100;
+    i.delta = plan * i.target / 100 - i.value;
+    const f = Math.pow(10, i.dp); i.units = i.unitTWD ? Math.trunc(i.delta / i.unitTWD * f) / f : 0;
+    i.flag = targetSum > 0 && Math.abs(i.dev) > r.band;
+  });
+  items.sort((a, b) => b.target - a.target || b.value - a.value);
+  return { items, total, plan, targetSum };
+}
+function tickerCard(r) {
+  const M = num(UI.newMoney), tp = tickerPlan(r, M);
+  const ok = Math.abs(tp.targetSum - 100) < 0.01, flagged = tp.items.filter(i => i.flag).length;
+  const row = i => {
+    const act = !tp.targetSum || !i.target && !i.value ? '<span class="muted">—</span>'
+      : !i.unitTWD ? '<span class="muted">無報價，無法算股數</span>'
+      : Math.abs(i.units) >= (i.dp ? 0.01 : 1) ? `<span class="${i.units > 0 ? 'act-buy' : 'act-sell'}">${i.units > 0 ? '▲ 買' : '▼ 賣'} ${nf(Math.abs(i.units), i.dp)} ${i.unit}</span> <span class="muted">≈ ${money(Math.abs(i.units * i.unitTWD))}</span>`
+      : `<span class="muted">維持（差 ${money(i.delta)}）</span>`;
+    const tgtAttr = i.kind === 'fund' ? `fund:${i.id}` : `sym:${i.key}`;
+    return `<div class="row"><div class="main"><div class="t">${esc(i.name)} <span class="muted" style="font-weight:400">${esc(i.symbol || '')}</span>${i.planned ? ' <span class="pill acc">規劃中</span>' : ''}</div>
+      <div class="s">市值 ${money(i.value)} · 目前 ${pct(i.pct)}${tp.targetSum ? ` · 偏離 <span class="${i.flag ? 'up' : ''}">${spct(i.dev)}</span>` : ''}</div>
+      <div style="font-size:13.5px;margin-top:2px">${act}</div></div>
+      <div class="r"><label class="muted" style="font-size:12px;display:flex;align-items:center;gap:4px"><input class="inp tgt-in" inputmode="decimal" data-tgt="${tgtAttr}" value="${i.target || ''}" placeholder="0" aria-label="${esc(i.name)} 目標百分比">%</label></div></div>`;
+  };
+  return `<section class="card"><h2>逐檔目標與再平衡${flagged ? `<span class="pill warn">${flagged} 檔超出 ±${nf(r.band*100)}%</span>` : ''}<span class="sub"><button class="btn sm" data-new="symbols">＋ 規劃新標的</button></span></h2>
+    <div class="newmoney" style="margin-bottom:6px"><label class="muted" for="tickerCash" style="font-size:13px">額外投入資金</label><input class="inp" id="tickerCash" inputmode="numeric" placeholder="0" value="${esc(UI.newMoney)}" style="max-width:180px"></div>
+    <div class="rows">${tp.items.map(row).join('') || '<div class="empty">尚無持股。</div>'}</div>
+    <p class="hint">目標合計 <b class="${ok ? '' : 'up'}">${nf(tp.targetSum, 1)}%</b>${ok ? '' : '，請調整到 100%'}。建議＝讓（股票＋基金市值 ${money(tp.total)}${M ? ` ＋ 額外投入 ${money(M)}` : ''}）達到各檔目標所需的買賣${tp.targetSum ? '' : '；先在右側輸入各檔目標 %'}。規劃中＝設了目標但還沒持有的標的。</p></section>`;
+}
+async function saveTarget(attr, value) {
+  const v = blank(value) ? '' : String(num(value));
+  const [kind, ...rest] = attr.split(':'); const key = rest.join(':');
+  if (kind === 'fund') return saveRows('funds', [{ ...DB.funds[key], target_pct: v }]);
+  const [m, sym] = key.split('|'); const o = symOverride(m, sym);
+  return saveRows('symbols', [o ? { ...o, target_pct: v } : { id: uuid(), market: m, symbol: sym, target_pct: v }]);
+}
+
+/* ================= 每日總資產走勢 ================= */
+function dailyCard() {
+  const all = rows('daily').filter(d => d.date).sort((a, b) => a.date < b.date ? -1 : 1);
+  const rng = UI.dailyRange || '1y';
+  const from = rng === '3m' ? addMonths(today(), -3) : rng === '1y' ? addMonths(today(), -12) : '0000';
+  const pts = all.filter(d => d.date >= from).map(d => ({ date: d.date, v: num(d.total_assets), src: d.source }));
+  const chips = `<div class="seg">${[['3m','3 個月'],['1y','1 年'],['all','全部']].map(([k,l]) => `<button data-drange="${k}" class="${rng === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  let body;
+  if (pts.length < 2) body = `<div class="empty">${pts.length ? `已有 1 筆（${esc(pts[0].date)}），累積兩天以上會畫出走勢。` : connected() ? '每天 08:00 自動記錄，打開 App 重新整理時也會更新當天的數字。' : '連線後每天自動記錄總資產。'}</div>`;
+  else {
+    const W = Math.max(380, Math.min(760, pts.length * 4)), H = 200, L = 52, Rr = 10, Tp = 14, B = 26;
+    const lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v)), pad = (hi - lo) * 0.08 || hi * 0.02 || 1;
+    const vmin = lo - pad, vmax = hi + pad;
+    const x = i => L + (W - L - Rr) * i / (pts.length - 1), y = v => Tp + (vmax - v) / (vmax - vmin) * (H - Tp - B);
+    let g = niceTicks(vmin, vmax).filter(t => t >= vmin && t <= vmax).map(t => `<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end" font-size="11" fill="var(--muted)">${shortNum(t)}</text>`).join('');
+    pts.forEach((p, i) => { if (i && p.date.slice(0,7) !== pts[i-1].date.slice(0,7) && x(i) - L > 40 && W - Rr - x(i) > 40) g += `<text x="${x(i)}" y="${H-8}" text-anchor="middle" font-size="11" fill="var(--muted)">${Number(p.date.slice(5,7))}月</text>`; });
+    const path = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
+    const last = pts[pts.length - 1];
+    g += `<path d="${path} L${x(pts.length-1)} ${H-B} L${L} ${H-B} Z" fill="var(--accent)" opacity=".08"/><path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>`;
+    g += `<circle cx="${x(pts.length-1)}" cy="${y(last.v)}" r="4" fill="var(--accent)"/>`;
+    g += `<text x="${L}" y="${H-8}" font-size="11" fill="var(--muted)">${pts[0].date.slice(5).replace('-','/')}</text><text x="${W-Rr}" y="${H-8}" text-anchor="end" font-size="11" fill="var(--muted)">${last.date.slice(5).replace('-','/')}</text>`;
+    const ch = last.v - pts[0].v;
+    body = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="每日總資產走勢">${g}</svg></div>
+      <p class="hint">最新 ${esc(last.date)}：<b>${money(last.v)}</b>，區間變化 <span class="${cls(ch)}">${signed(ch)}（${spct(pts[0].v ? ch / pts[0].v : 0)}）</span>。共 ${pts.length} 筆；含入金與投入，不等於投資報酬。</p>`;
+  }
+  return `<section class="card"><h2>每日總資產<span class="sub">${chips}</span></h2>${body}</section>`;
+}
+
+/* ================= 年度：現金收入、年底資產存檔 ================= */
+const startYear = () => num(kv('params').snapshot_start_year) || 2026;
+const curYear = () => Number(today().slice(0,4));
+
+/** 指定日期（含）當天的資產狀況。prices: { 'TW|2330': 價格, 'FUND|id': 淨值 }，fx: USD/TWD */
+/** rf(cur)：該日 1 單位外幣＝多少台幣 */
+function computeAsOf(r, end, prices, rf) {
+  const fx = rf('USD');
+  const curOf = {}; r.trades.forEach(t => curOf[t.key] = t.cur);
+  const y = end.slice(0,4), yStart = y + '-01-01';
+  const missing = [];
+  // 股票
+  const qty = {};
+  r.trades.filter(t => t.date && t.date <= end).forEach(t => qty[t.key] = (qty[t.key] || 0) + (t.side === 'buy' ? t.qty : -t.qty));
+  let stockMv = 0;
+  Object.entries(qty).forEach(([k, q]) => {
+    if (q <= 1e-9) return;
+    const [m, s] = k.split('|');
+    let p = prices[k];
+    if (p == null) { const qp = quotePrice(m, s); p = qp ? qp.price : 0; missing.push(s); }
+    stockMv += q * p * rf(curOf[k] || 'USD');
+  });
+  // 基金
+  const units = {};
+  r.fundTrades.filter(t => t.date && t.date <= end).forEach(t => units[t.fund_id] = (units[t.fund_id] || 0) + (t.side === 'sub' ? t.units : -t.units));
+  let fundMv = 0;
+  Object.entries(units).forEach(([id, u]) => {
+    if (u <= 1e-9) return;
+    const f = DB.funds[id] || {};
+    let nav = prices['FUND|' + id];
+    if (nav == null) { nav = num(f.latest_nav); missing.push(f.name || '基金'); }
+    fundMv += u * nav * rf(f.currency || 'TWD');
+  });
+  // 帳戶現金
+  const bal = {};
+  const add = (id, amt, cur, tfx) => { const a = DB.accounts[id]; if (!a || a.deleted === '1') return; let v = amt;
+    const ac = a.currency || 'TWD'; if (ac !== cur) v = convert(amt, cur === 'TWD' ? 1 : tfx, rf(ac)); bal[id] = (bal[id] || 0) + v; };
+  r.trades.filter(t => t.date <= end).forEach(t => add(t.account_id, t.side === 'buy' ? -t.total : t.total, t.cur, t.fx));
+  r.fundTrades.filter(t => t.date <= end).forEach(t => add(t.account_id, t.side === 'sub' ? -t.total : t.total, t.cur, t.fx));
+  r.dividends.filter(d => d.pay <= end).forEach(d => add(d.account_id, d.net, d.cur, d.fx));
+  r.lending.filter(l => l.date <= end).forEach(l => add(l.account_id, l.net, 'TWD', 1));
+  r.flows.filter(c => c.date <= end).forEach(c => {
+    if (c.type === 'deposit') bal[c.to_account_id] = (bal[c.to_account_id] || 0) + c.amtTo;
+    if (c.type === 'withdraw') bal[c.from_account_id] = (bal[c.from_account_id] || 0) - num(c.amount_from);
+    if (c.type === 'transfer') { bal[c.from_account_id] = (bal[c.from_account_id] || 0) - num(c.amount_from); bal[c.to_account_id] = (bal[c.to_account_id] || 0) + c.amtTo; }
+  });
+  const cash = Object.entries(bal).reduce((s, [id, v]) => s + v * rf((DB.accounts[id] || {}).currency || 'TWD'), 0);
+  // 借款
+  const loan = r.loans.filter(l => l.start_date && l.start_date <= end && (!l.end_date || l.end_date > end)).reduce((s, l) => s + l.principal, 0);
+  // 淨投入（成交匯率）
+  const inv = (from) => r.trades.filter(t => t.date >= from && t.date <= end).reduce((s, t) => s + (t.side === 'buy' ? t.twd : -t.twd), 0)
+    + r.fundTrades.filter(t => t.date >= from && t.date <= end).reduce((s, t) => s + (t.side === 'sub' ? t.twd : -t.twd), 0);
+  const income = r.dividends.filter(d => d.pay >= yStart && d.pay <= end).reduce((s, d) => s + d.twd, 0)
+    + r.lending.filter(l => l.date >= yStart && l.date <= end).reduce((s, l) => s + l.twd, 0);
+  const total = stockMv + fundMv + cash;
+  return { stock_mv: stockMv, fund_mv: fundMv, cash, total_assets: total, loan, net_assets: total - loan,
+    net_invested_cum: inv('0000'), net_invested_year: inv(yStart), income_year: income, fx, missing: [...new Set(missing)] };
+}
+
+/** 加上期初與市場漲跌（期初＝前一年存檔的股票＋基金市值） */
+function withGrowth(v, year) {
+  const prev = rows('snapshots').find(s => Number(s.year) === year - 1);
+  const mvEnd = v.stock_mv + v.fund_mv;
+  if (prev) { const b = num(prev.stock_mv) + num(prev.fund_mv); return { ...v, mv_begin: b, market_pl: mvEnd - b - v.net_invested_year, first: false }; }
+  return { ...v, mv_begin: '', market_pl: mvEnd - v.net_invested_cum, first: true };
+}
+
+function yearEndPrices(year) {
+  const m = {}, rates = {};
+  rows('year_end').filter(x => Number(x.year) === year).forEach(x => {
+    const fm = /^FX\|([A-Z]{3})TWD$/.exec(x.key); if (fm) rates[fm[1]] = num(x.price); else m[x.key] = num(x.price); });
+  const partial = !rates.USD;
+  const rf = c => c === 'TWD' ? 1 : (rates[c] || rateOf(c));
+  return { prices: m, rf, fx: rf('USD'), partial };
+}
+
+async function saveSnapshot(year) {
+  const { prices, rf, fx, partial } = yearEndPrices(year);
+  const v = withGrowth(computeAsOf(R, `${year}-12-31`, prices, rf), year);
+  const notes = [];
+  if (v.first) notes.push('首年：市場漲跌為累計數');
+  if (partial) notes.push('缺年底匯率，用目前匯率');
+  if (v.missing.length) notes.push('用目前價格：' + v.missing.join('、'));
+  const rec = { id: 'snap-' + year, year: String(year), date: `${year}-12-31`, fx: String(round2(fx * 1000) / 1000), note: notes.join('；') };
+  ['stock_mv','fund_mv','cash','total_assets','loan','net_assets','net_invested_cum','net_invested_year','income_year','market_pl']
+    .forEach(k => rec[k] = String(Math.round(v[k])));
+  rec.mv_begin = v.mv_begin === '' ? '' : String(Math.round(v.mv_begin));
+  await saveRows('snapshots', [rec]);
+  return rec;
+}
+
+/** 重新整理時自動補上已過年度的存檔 */
+async function ensureSnapshots() {
+  const cy = curYear();
+  for (let y = startYear(); y < cy; y++) {
+    if (rows('snapshots').some(s => Number(s.year) === y)) continue;
+    if (connected() && !rows('year_end').some(x => Number(x.year) === y)) {
+      try { const j = await api('yearEnd', { year: y }); (j.data.rows || []).forEach(r => DB.year_end[r.id] = r); persist(); } catch (e) {}
+    }
+    await saveSnapshot(y);
+    toast(`已建立 ${y} 年底資產存檔`);
+  }
+}
+
+function incomeByYear(r) {
+  const Y = {};
+  const get = y => Y[y] || (Y[y] = { year: y, tw: 0, us: 0, fund: 0, lend: 0, ded: 0, items: {} });
+  const item = (y, key, name, type, amt) => { const it = get(y).items[key] || (get(y).items[key] = { name, type, amt: 0, n: 0 }); it.amt += amt; it.n++; };
+  r.dividends.forEach(d => {
+    if (!d.pay) return; const y = Number(d.pay.slice(0,4)), g = get(y);
+    const cat = d.kind === 'fund' ? 'fund' : d.market === 'TW' ? 'tw' : 'us';
+    g[cat] += d.twd; g.ded += (d.nhi + d.wht + d.remit) * d.fx;
+    const name = d.kind === 'fund' ? fundName(d.fund_id) : symName(d.market, d.symbol);
+    item(y, cat + '|' + (d.fund_id || d.symbol), name, { tw:'台股股利', us:'美股及海外股利', fund:'基金配息' }[cat], d.twd);
+  });
+  r.lending.forEach(l => { if (!l.date) return; const y = Number(l.date.slice(0,4)); get(y).lend += l.twd; get(y).ded += num(l.fee) + num(l.tax);
+    item(y, 'lend|' + l.symbol, symName('TW', l.symbol), '借券', l.twd); });
+  const list = Object.values(Y).sort((a, b) => a.year - b.year);
+  list.forEach((g, i) => { g.total = g.tw + g.us + g.fund + g.lend; const p = list[i-1]; g.prev = p ? p.total : null; g.yoy = p && p.total ? g.total / p.total - 1 : null; });
+  return list;
+}
+
+const INC_CATS = [['tw','台股股利','var(--accent)'],['us','美股及海外股利','var(--warn)'],['fund','基金配息','var(--down)'],['lend','借券','var(--muted)']];
+
+function incomeChart(list) {
+  const W = Math.max(380, list.length * 90), H = 210, L = 48, Rr = 8, Tp = 18, B = 28;
+  const maxV = Math.max(1, ...list.map(g => g.total)) * 1.12;
+  const y = v => Tp + (maxV - v) / maxV * (H - Tp - B);
+  const n = Math.max(list.length, 4), bw = (W - L - Rr) / n;
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="每年現金收入長條圖">`;
+  niceTicks(0, maxV).forEach(t => { s += `<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/><text x="${L-8}" y="${y(t)+4}" text-anchor="end" font-size="11" fill="var(--muted)">${shortNum(t)}</text>`; });
+  list.forEach((g, i) => {
+    const x = L + i*bw + bw*0.2, w = bw*0.6; let acc = 0;
+    INC_CATS.forEach(([k, l, c]) => { const v = g[k]; if (v <= 0) return; s += `<rect x="${x}" y="${y(acc + v)}" width="${w}" height="${Math.max(1, y(acc) - y(acc + v))}" fill="${c}" opacity="${g.year === curYear() ? .65 : .9}"><title>${g.year} ${l}：${money(v)}</title></rect>`; acc += v; });
+    s += `<text x="${x + w/2}" y="${y(g.total) - 6}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--fg)">${shortNum(g.total)}</text>`;
+    s += `<text x="${x + w/2}" y="${H-10}" text-anchor="middle" font-size="11" fill="var(--muted)">${g.year}${g.year === curYear() ? '（至今）' : ''}</text>`;
+  });
+  return s + '</svg>';
+}
+
+function growthChart(rowsG) {
+  const W = Math.max(380, rowsG.length * 100), H = 210, L = 48, Rr = 8, Tp = 16, B = 28;
+  const vals = rowsG.flatMap(g => [g.net_invested_year, g.market_pl]);
+  const maxV = Math.max(1, ...vals) * 1.15, minV = Math.min(0, ...vals) * 1.15;
+  const y = v => Tp + (maxV - v) / (maxV - minV) * (H - Tp - B);
+  const n = Math.max(rowsG.length, 4), bw = (W - L - Rr) / n;
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="每年淨投入與市場漲跌">`;
+  niceTicks(minV, maxV).forEach(t => { s += `<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/><text x="${L-8}" y="${y(t)+4}" text-anchor="end" font-size="11" fill="var(--muted)">${shortNum(t)}</text>`; });
+  rowsG.forEach((g, i) => {
+    const x0 = L + i*bw + bw*0.14, w = bw*0.34;
+    [[g.first ? g.net_invested_cum : g.net_invested_year, 'var(--accent)', '淨投入'], [g.market_pl, g.market_pl >= 0 ? 'var(--up)' : 'var(--down)', '市場漲跌']].forEach(([v, c, l], k) => {
+      const x = x0 + k*(w + bw*0.04);
+      s += `<rect x="${x}" y="${y(Math.max(0, v))}" width="${w}" height="${Math.max(1, Math.abs(y(v) - y(0)))}" rx="3" fill="${c}" opacity="${g.live ? .6 : .9}"><title>${g.year} ${l}：${money(v)}</title></rect>`;
+    });
+    s += `<text x="${x0 + w + bw*0.02}" y="${H-10}" text-anchor="middle" font-size="11" fill="var(--muted)">${g.year}${g.live ? '（至今）' : ''}</text>`;
+  });
+  s += `<line x1="${L}" x2="${W-Rr}" y1="${y(0)}" y2="${y(0)}" stroke="var(--muted)"/>`;
+  return s + '</svg>';
+}
+
+function pageYear() {
+  const r = R, list = incomeByYear(r);
+  // 現金收入
+  const incSel = UI.incYear || (list.length ? list[list.length-1].year : curYear());
+  const sel = list.find(g => g.year === incSel);
+  const legend = `<div class="chips" style="margin:8px 0 0">${INC_CATS.map(([k,l,c]) => `<span class="muted" style="font-size:12.5px"><i class="dot" style="background:${c}"></i>${l}</span>`).join('')}</div>`;
+  const incTable = `<div class="tblwrap"><table><thead><tr><th>年度</th>${INC_CATS.map(c => `<th>${c[1]}</th>`).join('')}<th>合計（實領）</th><th>比去年</th><th>扣稅費</th></tr></thead><tbody>
+    ${list.slice().reverse().map(g => `<tr><td>${g.year}${g.year === curYear() ? ' <span class="pill acc">至今</span>' : ''}</td>${INC_CATS.map(([k]) => `<td>${money(g[k])}<div class="muted" style="font-size:11px">${g.total ? pct(g[k]/g.total, 0) : ''}</div></td>`).join('')}
+      <td><b>${money(g.total)}</b></td><td class="${g.yoy == null ? '' : cls(g.yoy)}">${g.yoy == null ? '—' : spct(g.yoy)}<div class="muted" style="font-size:11px">${g.prev == null ? '' : signed(g.total - g.prev)}</div></td><td class="muted">${money(g.ded)}</td></tr>`).join('')}
+  </tbody></table></div>`;
+  const detail = sel ? `<div class="chips" style="margin-top:14px">${list.map(g => `<button class="chip ${g.year === incSel ? 'on' : ''}" data-incyear="${g.year}">${g.year}</button>`).join('')}</div>
+    <div class="rows">${Object.values(sel.items).sort((a,b) => b.amt - a.amt).map(it => `<div class="row"><div class="main"><div class="t">${esc(it.name)}</div><div class="s">${it.type} · ${it.n} 次</div></div><div class="r"><div class="t">${money(it.amt)}</div><div class="s">${pct(it.amt / sel.total, 1)}</div></div></div>`).join('')}</div>` : '';
+  const incomeCard = `<section class="card"><h2>現金收入（股利＋借券）<span class="sub">實領金額，依入帳日歸年度，新台幣</span></h2>
+    ${list.length ? `<div class="chart">${incomeChart(list)}</div>${legend}${incTable}${detail}` : '<div class="empty">還沒有配息或借券紀錄。到「紀錄」新增後，這裡會自動統計。</div>'}</section>`;
+
+  // 年底資產存檔
+  const snaps = rows('snapshots').map(s => ({ ...s, year: Number(s.year) })).sort((a,b) => a.year - b.year)
+    .map(s => ({ year: s.year, stock_mv: num(s.stock_mv), fund_mv: num(s.fund_mv), cash: num(s.cash), total_assets: num(s.total_assets), loan: num(s.loan),
+      net_assets: num(s.net_assets), net_invested_cum: num(s.net_invested_cum), net_invested_year: num(s.net_invested_year), mv_begin: s.mv_begin, market_pl: num(s.market_pl),
+      income_year: num(s.income_year), first: blank(s.mv_begin), note: s.note, saved: true }));
+  const cy = curYear();
+  const live = { ...withGrowth(computeAsOf(r, today(), {}, rateOf), cy), year: cy, live: true };
+  const all = snaps.filter(s => s.year !== cy).concat([live]);
+  const pending = []; for (let y = startYear(); y < cy; y++) if (!snaps.some(s => s.year === y)) pending.push(y);
+  const assetTable = `<div class="tblwrap"><table><thead><tr><th>年度</th><th>股票＋基金市值</th><th>帳戶現金</th><th>總資產</th><th>借款</th><th>淨資產</th><th>當年淨投入</th><th>市場漲跌</th><th>現金收入</th><th></th></tr></thead><tbody>
+    ${all.slice().reverse().map(g => `<tr><td>${g.year}${g.live ? ' <span class="pill acc">今天</span>' : ' <span class="muted" style="font-size:11px">12/31</span>'}</td>
+      <td>${money(g.stock_mv + g.fund_mv)}</td><td class="${g.cash < 0 ? 'up' : ''}">${money(g.cash)}</td><td><b>${money(g.total_assets)}</b></td><td>${money(g.loan)}</td><td>${money(g.net_assets)}</td>
+      <td>${g.first ? `<span class="muted" style="font-size:11px">累計</span> ${money(g.net_invested_cum)}` : money(g.net_invested_year)}</td>
+      <td class="${cls(g.market_pl)}">${g.first ? '<span class="muted" style="font-size:11px">累計</span> ' : ''}${signed(g.market_pl)}</td><td>${money(g.income_year)}</td>
+      <td>${g.saved ? `<button class="btn sm" data-snap="${g.year}">重新計算</button>` : ''}</td></tr>`).join('')}
+  </tbody></table></div>`;
+  const notes = snaps.filter(s => s.note).map(s => `<div>${s.year}：${esc(s.note)}</div>`).join('');
+  const growthCard = `<section class="card"><h2>年底資產存檔與成長來源<span class="sub">新台幣</span></h2>
+    <div class="chart">${growthChart(all)}</div>
+    <div class="chips" style="margin:8px 0 0"><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--accent)"></i>淨投入（買進－賣出）</span><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--up)"></i>市場上漲</span><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--down)"></i>市場下跌</span></div>
+    ${assetTable}
+    ${pending.length ? `<div class="actions">${pending.map(y => `<button class="btn pri sm" data-snapnew="${y}">建立 ${y} 年底存檔</button>`).join('')}</div>` : ''}
+    <p class="hint">期初市值＋當年淨投入＋市場漲跌＝期末市值（只算股票與基金；現金收入另列）。第一個存檔年度沒有期初，淨投入與市場漲跌顯示自開始以來的累計。每年 1/1 後端自動擷取 12/31 收盤價，之後第一次重新整理就會存檔；存檔後修改歷史交易不會改變存檔數字，需要時按「重新計算」。</p>
+    ${notes ? `<div class="hint">${notes}</div>` : ''}
+  </section>`;
+  return dailyCard() + incomeCard + growthCard;
+}
+
 /* ================= 持股 ================= */
 function pageHold() {
   const r = R;
@@ -621,15 +1069,15 @@ function pageHold() {
   if (UI.holdTab === 'fund') {
     const list = r.fundHoldings;
     return head + `<section class="card"><div class="rows">${list.map(f => `<div class="row tap" data-edit="funds:${f.id}">
-      <div class="main"><div class="t">${esc(f.name)}</div><div class="s">${nf(f.units, 4)} 單位 · 均價 ${nf(f.avg, 4)} · 淨值 ${f.nav ? nf(f.nav, 4) : '未填'}${f.nav_date ? '（' + esc(f.nav_date.slice(5)) + '）' : ''} · ${f.asset_class || '股'}／${f.region || '—'}</div></div>
+      <div class="main"><div class="t">${esc(f.name)}</div><div class="s">${nf(f.units, 4)} 單位 · 均價 ${nf(f.avg, 4)} · 淨值 ${f.nav ? nf(f.nav, 4) : '未填'}${f.nav_date ? '（' + esc(f.nav_date.slice(5)) + '）' : ''}${f.nav_code ? ' · 自動' : ' · 手動'} · ${f.asset_class || '股'}／${f.region || '—'}</div></div>
       <div class="r"><div class="t">${money(f.mv, f.cur)}</div><div class="s ${cls(f.unreal)}">${signed(f.unreal, f.cur)} · ${spct(f.ret)}</div></div></div>`).join('') || '<div class="empty">尚無基金。先按「新增基金」建立，再到「紀錄」新增申購。</div>'}</div>
-      <p class="hint">點一下基金可更新最新淨值。</p></section>`;
+      <p class="hint">填了 MoneyDJ 基金代碼的基金，按右上角重新整理時會自動更新淨值；其他基金點一下手動填寫。</p></section>`;
   }
   const list = (UI.holdAcct ? r.buildHoldings(UI.holdAcct) : r.holdings);
   const open = list.filter(h => h.qty > 0), closed = list.filter(h => h.qty <= 0);
   const item = h => `<div class="row tap" data-sym="${h.market}|${esc(h.symbol)}">
       <div class="main"><div class="t">${esc(h.name)} <span class="muted" style="font-weight:400">${esc(h.symbol)}</span></div>
-      <div class="s">${nf(h.qty)} 股 · 均 ${nf(h.avg, 2)} · 現 ${h.priced ? nf(h.price, 2) + (h.manual ? '（手動）' : '') : '<span class="up">無報價</span>'}${h.cls === '債' ? ' · 債' : ''}</div></div>
+      <div class="s">${nf(h.qty, h.qty % 1 ? 4 : 0)} 股 · 均 ${nf(h.avg, 2)} · 現 ${h.priced ? nf(h.price, 2) + (h.manual ? '（手動）' : '') : '<span class="up">無報價</span>'}${h.chg != null ? ` <span class="${cls(h.chg)}">${h.chg > 0 ? '▲' : h.chg < 0 ? '▼' : ''}${pct(Math.abs(h.chg), 2)}</span>` : ''}${etfInfo(h.market, h.symbol) ? ` · 風險${etfInfo(h.market, h.symbol).risk}` : ''}${h.cur !== 'TWD' && h.cur !== 'USD' ? ' · ' + h.cur : ''}${h.cls === '債' ? ' · 債' : ''}</div></div>
       <div class="r"><div class="t">${money(h.mv, h.cur)}</div><div class="s ${cls(h.unreal)}">${signed(h.unreal, h.cur)} · ${spct(h.ret)}</div></div></div>`;
   return head + `<section class="card"><div class="rows">${open.map(item).join('') || '<div class="empty">尚無持股。到「紀錄」新增第一筆股票買進。</div>'}</div></section>`
     + (closed.length ? `<section class="card"><h2>已出清<span class="sub">保留已實現損益</span></h2><div class="rows">${closed.map(h => `<div class="row"><div class="main"><div class="t">${esc(h.name)} <span class="muted" style="font-weight:400">${esc(h.symbol)}</span></div></div><div class="r"><div class="t ${cls(h.realized + h.div)}">${signed(h.realized + h.div, h.cur)}</div><div class="s">已實現＋配息</div></div></div>`).join('')}</div></section>` : '')
@@ -642,7 +1090,7 @@ function recItems() {
   const r = R, out = [];
   r.trades.forEach(t => out.push({ table:'trades', id:t.id, date:t.date, title:`${t.side === 'buy' ? '買進' : '賣出'} ${symName(t.market, t.symbol)}`, sub:`${t.symbol} · ${nf(t.qty)} 股 @ ${nf(t.price, 2)} · ${acctName(t.account_id)}`, amt: (t.side === 'buy' ? -1 : 1) * t.total, cur:t.cur }));
   r.fundTrades.forEach(t => out.push({ table:'fund_trades', id:t.id, date:t.date, title:`${t.side === 'sub' ? '申購' : '贖回'} ${fundName(t.fund_id)}`, sub:`${nf(t.units, 4)} 單位 @ ${nf(t.nav, 4)} · ${acctName(t.account_id)}`, amt:(t.side === 'sub' ? -1 : 1) * t.total, cur:t.cur }));
-  r.dividends.forEach(d => out.push({ table:'dividends', id:d.id, date:d.pay, title:`配息 ${d.kind === 'fund' ? fundName(d.fund_id) : symName(d.market, d.symbol)}`, sub:`除息 ${d.ex_date} · ${nf(d.qty, d.kind === 'fund' ? 4 : 0)} × ${nf(num(d.per_share), 4)} · ${acctName(d.account_id)}`, amt:d.net, cur:d.cur }));
+  r.dividends.forEach(d => out.push({ table:'dividends', id:d.id, date:d.pay, title:`配息 ${d.kind === 'fund' ? fundName(d.fund_id) : symName(d.market, d.symbol)}`, sub:`除息 ${d.ex_date} · ${nf(d.qty, d.kind === 'fund' ? 4 : 0)} ${d.kind === 'fund' ? '單位' : '股'} · 每${d.kind === 'fund' ? '單位' : '股'} ${nf(d.perShare, 4)} · ${acctName(d.account_id)}`, amt:d.net, cur:d.cur }));
   r.lending.forEach(l => out.push({ table:'lending', id:l.id, date:l.date, title:`借券 ${symName('TW', l.symbol)}`, sub:`${l.symbol} · ${nf(num(l.qty))} 股 · ${acctName(l.account_id)}`, amt:l.net, cur:'TWD' }));
   r.flows.forEach(c => {
     const t = c.type === 'deposit' ? '入金' : c.type === 'withdraw' ? '出金' : '轉帳／換匯';
@@ -698,12 +1146,15 @@ function pageSet() {
   const params = `<section class="card"><h2>計算參數</h2><div class="form">
       ${pf('tax_stock','股票證交稅')}${pf('tax_etf','ETF 證交稅')}${pf('tax_bond_etf','債券 ETF 證交稅')}${pf('nhi_rate','二代健保費率')}
       ${pf('nhi_min','二代健保單次門檻')}${pf('us_wht','美股預扣稅率')}${pf('remit_fee','台股配息匯費')}${pf('fx_fallback','備用匯率')}
-      ${pf('tw_fee_rate','未設定帳戶時台股費率')}${pf('tw_fee_min','未設定帳戶時最低手續費')}
+      ${pf('tw_fee_rate','未設定帳戶時台股費率')}${pf('tw_fee_min','未設定帳戶時最低手續費')}${pf('snapshot_start_year','年底存檔起始年度')}
     </div><div class="actions"><button class="btn pri" data-act="saveParams">儲存參數</button></div></section>`;
   const syms = `<section class="card"><h2>代號覆寫<span class="sub"><button class="btn sm" data-new="symbols">＋ 新增</button></span></h2><div class="rows">${rows('symbols').map(s => `<div class="row tap" data-edit="symbols:${s.id}"><div class="main"><div class="t">${esc(s.symbol)} <span class="muted" style="font-weight:400">${s.market === 'TW' ? '台股' : '美股'}</span></div><div class="s">${[s.name && '名稱 ' + s.name, s.asset_class && '類別 ' + s.asset_class, s.tax_type && '稅別 ' + s.tax_type, s.quote_symbol && '報價 ' + s.quote_symbol, !blank(s.manual_price) && '手動價 ' + s.manual_price].filter(Boolean).map(esc).join(' · ')}</div></div></div>`).join('') || '<div class="empty">沒有覆寫，全部自動判斷。</div>'}</div></section>`;
   const data = `<section class="card"><h2>資料</h2><div class="chips" style="margin:0"><button class="btn sm" data-act="export">匯出 JSON</button><button class="btn sm danger" data-act="clearLocal">清除本機資料</button></div>
     <p class="hint">Excel 匯入在第四階段提供。清除本機資料不會刪除雲端試算表。</p><div id="clearMsg"></div></section>`;
-  return conn + accts + targets + params + syms + data;
+  const th = lsGet('pf_theme', 'auto');
+  const look = `<section class="card"><h2>外觀</h2><div class="seg">${[['auto','跟隨系統'],['light','淺色'],['dark','深色']].map(([k,l]) => `<button data-theme-set="${k}" class="${th === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${connected() ? '' : '<div class="actions"><button class="btn sm" data-act="blankStart">清空範例，從空白開始</button></div>'}</section>`;
+  return conn + accts + targets + params + syms + look + data;
 }
 
 /* ================= 表單 ================= */
@@ -717,15 +1168,16 @@ function schema(table) {
       { k:'date', l:'日期', type:'date', req:1, def: today },
       { k:'account_id', l:'帳戶', type:'select', opts: acctOpts, req:1 },
       { k:'side', l:'買賣', type:'seg', opts: () => [['buy','買進'],['sell','賣出']], def:'buy' },
-      { k:'market', l:'市場', type:'seg', opts: () => [['TW','台股'],['US','美股']], def:'TW' },
-      { k:'symbol', l:'代號', type:'text', req:1, upper:1, ph:'2330、AAPL' },
+      { k:'market', l:'市場', type:'seg', opts: () => [['TW','台股'],['US','美股'],['INTL','其他']], def:'TW', full:1 },
+      { k:'symbol', l:'代號', type:'text', req:1, upper:1, ph: f => f.market === 'INTL' ? 'Yahoo 代號，例：VALU.L' : '2330、AAPL' },
+      { k:'currency', l:'交易幣別', type:'select', opts: () => [['GBP','GBP'],['USD','USD'],['EUR','EUR'],['JPY','JPY'],['HKD','HKD']], def:'GBP', show: f => f.market === 'INTL' },
       { k:'qty', l:'股數', type:'num', req:1 },
       { k:'price', l:'成交價', type:'num', req:1 },
       { k:'fee', l:'手續費（空白自動）', type:'num' },
       { k:'tax', l:'交易稅（空白自動）', type:'num', show: f => f.market === 'TW' },
-      { k:'fx_rate', l:'成交匯率（空白自動抓）', type:'num', show: f => f.market === 'US' },
+      { k:'fx_rate', l:'成交匯率（外幣兌台幣，空白自動抓）', type:'num', show: f => f.market !== 'TW' },
       { k:'note', l:'備註', type:'text', full:1 },
-    ], preview: f => { if (!f.qty || blank(f.price)) return ''; const d = deriveTrade(f, kv('params'), R.fxNow); return `手續費 ${money(d.fee, d.cur)} · 交易稅 ${money(d.tax, d.cur)} · ${f.side === 'buy' ? '總成本' : '淨收入'} <b>${money(d.total, d.cur)}</b>${d.cur === 'USD' ? `（≈ ${money(d.twd)}）` : ''}`; } },
+    ], preview: f => { if (!f.qty || blank(f.price)) return ''; const d = deriveTrade(f, kv('params'), R.fxNow); return `手續費 ${money(d.fee, d.cur)}${f.market === 'TW' ? ` · 交易稅 ${money(d.tax, d.cur)}` : ''} · ${f.side === 'buy' ? '總成本' : '淨收入'} <b>${money(d.total, d.cur)}</b>${d.cur === 'USD' ? `（≈ ${money(d.twd)}）` : ''}`; } },
     fund_trades: { title:'基金申贖', fields:[
       { k:'date', l:'日期', type:'date', req:1, def: today },
       { k:'account_id', l:'帳戶', type:'select', opts: acctOpts, req:1 },
@@ -734,7 +1186,7 @@ function schema(table) {
       { k:'units', l:'單位數', type:'num', req:1 },
       { k:'nav', l:'淨值', type:'num', req:1 },
       { k:'fee', l:'手續費', type:'num' },
-      { k:'fx_rate', l:'成交匯率（空白自動抓）', type:'num', show: f => (DB.funds[f.fund_id] || {}).currency === 'USD' },
+      { k:'fx_rate', l:'成交匯率（外幣兌台幣，空白自動抓）', type:'num', show: f => ((DB.funds[f.fund_id] || {}).currency || 'TWD') !== 'TWD' },
       { k:'note', l:'備註', type:'text', full:1 },
     ], preview: f => { const u = num(f.units), n = num(f.nav); if (!u || !n) return ''; const fee = num(f.fee); const cur = (DB.funds[f.fund_id] || {}).currency || 'TWD'; return `${f.side === 'red' ? '淨收入' : '總成本'} <b>${money(f.side === 'red' ? u*n - fee : u*n + fee, cur)}</b>`; } },
     dividends: { title:'配息', fields:[
@@ -742,19 +1194,34 @@ function schema(table) {
       { k:'pay_date', l:'發放日', type:'date' },
       { k:'account_id', l:'帳戶', type:'select', opts: acctOpts, req:1, full:1 },
       { k:'kind', l:'種類', type:'seg', opts: () => [['stock','股票'],['fund','基金']], def:'stock' },
-      { k:'market', l:'市場', type:'seg', opts: () => [['TW','台股'],['US','美股']], def:'TW', show: f => f.kind !== 'fund' },
+      { k:'market', l:'市場', type:'seg', opts: () => [['TW','台股'],['US','美股'],['INTL','其他']], def:'TW', show: f => f.kind !== 'fund', full:1 },
       { k:'symbol', l:'代號', type:'text', upper:1, req:1, show: f => f.kind !== 'fund' },
       { k:'fund_id', l:'基金', type:'select', opts: fundOpts, req:1, show: f => f.kind === 'fund', full:1 },
-      { k:'per_share', l:'每股（單位）配息', type:'num', req:1 },
-      { k:'qty_override', l:'參與股數（空白自動）', type:'num' },
-      { k:'nhi', l:'二代健保（空白自動）', type:'num', show: f => f.kind !== 'fund' && f.market === 'TW' },
-      { k:'withholding', l:'預扣稅（空白自動）', type:'num', show: f => f.kind !== 'fund' && f.market === 'US' },
-      { k:'remit_fee', l:'匯費（空白自動）', type:'num' },
-      { k:'fx_rate', l:'入帳匯率（空白自動）', type:'num', show: f => (f.kind === 'fund' ? (DB.funds[f.fund_id] || {}).currency : (f.market === 'US' ? 'USD' : 'TWD')) === 'USD' },
+      { k:'mode', ui:1, l:'輸入方式', type:'seg', opts: () => [['amount','實領金額'],['per','每股配息']], def:'amount', full:1 },
+      { k:'amount', l:'實領金額（存摺入帳數字）', type:'num', req:1, show: f => f.mode !== 'per', full:1 },
+      { k:'per_share', l:'每股（單位）配息', type:'num', req:1, show: f => f.mode === 'per' },
+      { k:'qty_override', l:'參與股數（空白自動）', type:'num', show: f => f.mode === 'per' },
+      { k:'nhi', l:f => f.mode === 'per' ? '二代健保（空白自動）' : '二代健保（選填）', type:'num', show: f => f.kind !== 'fund' && f.market === 'TW' },
+      { k:'withholding', l:f => f.mode === 'per' ? '預扣稅（空白自動）' : '預扣稅（選填）', type:'num', show: f => f.kind !== 'fund' && f.market === 'US' },
+      { k:'remit_fee', l:f => f.mode === 'per' ? '匯費（空白自動）' : '匯費（選填）', type:'num' },
+      { k:'fx_rate', l:'入帳匯率（外幣兌台幣，空白自動）', type:'num', show: f => (f.kind === 'fund' ? ((DB.funds[f.fund_id] || {}).currency || 'TWD') : symCurrency(f.market, f.symbol || '')) !== 'TWD' },
     ], preview: f => {
-      if (!f.per_share || (!f.symbol && !f.fund_id) || !f.ex_date) return '';
-      const save = DB.dividends.__p; DB.dividends.__p = { ...f, id:'__p' }; const d = compute().dividends.find(x => x.id === '__p'); if (save) DB.dividends.__p = save; else delete DB.dividends.__p;
-      return d ? `參與 ${nf(d.qty, f.kind === 'fund' ? 4 : 0)} · 配息 ${money(d.gross, d.cur)} · 扣 ${money(d.nhi + d.wht + d.remit, d.cur)} · 實領 <b>${money(d.net, d.cur)}</b>` : '';
+      const isFund = f.kind === 'fund';
+      if ((isFund ? !f.fund_id : !f.symbol) || !f.ex_date) return '';
+      const row = { ...f, id:'__p' }; if (f.mode === 'per') row.amount = ''; else { row.per_share = ''; row.qty_override = ''; }
+      const save = DB.dividends.__p; DB.dividends.__p = row; const r = compute(); const d = r.dividends.find(x => x.id === '__p');
+      if (save) DB.dividends.__p = save; else delete DB.dividends.__p;
+      if (!d) return '';
+      const unit = isFund ? '單位' : '股', dp = isFund ? 4 : 0;
+      let html = `除息日前一天在「${esc(acctName(f.account_id))}」持有 <b>${nf(d.qty, dp)} ${unit}</b>（依交易紀錄）`;
+      if (!d.qty && !isFund) {   // 這個帳戶沒有：找哪個帳戶有
+        const others = r.accounts.map(a => ({ a, q: r.trades.filter(t => t.account_id === a.id && t.market === f.market && t.symbol === String(f.symbol).toUpperCase() && t.date < f.ex_date).reduce((s, t) => s + (t.side === 'buy' ? t.qty : -t.qty), 0) })).filter(x => x.q > 0);
+        html += others.length ? `<br><span class="up">這個帳戶當時沒有持股。</span>${others.map(x => `<button type="button" class="btn sm" data-act="pickAcct" data-acct="${x.a.id}" style="margin:4px 6px 0 0">改用 ${esc(x.a.name)}（${nf(x.q)} 股）</button>`).join('')}`
+          : `<br><span class="up">所有帳戶在除息日前都沒有這檔的買進紀錄，請確認代號或日期。</span>`;
+      }
+      if (f.mode === 'per' && f.per_share) html += `<br>配息 ${money(d.gross, d.cur)} · 扣 ${money(d.nhi + d.wht + d.remit, d.cur)} · 實領 <b>${money(d.net, d.cur)}</b>`;
+      if (f.mode !== 'per' && f.amount && d.qty) html += `<br>換算每${unit}約 ${nf(d.perShare, 4)} 元`;
+      return html;
     } },
     lending: { title:'借券收入', fields:[
       { k:'date', l:'入帳日', type:'date', req:1, def: today },
@@ -773,7 +1240,7 @@ function schema(table) {
       { k:'to_account_id', l:'轉入帳戶', type:'select', opts: acctOpts, req:1, show: f => f.type !== 'withdraw' },
       { k:'amount_to', l:'入金金額', type:'num', req:1, show: f => f.type === 'deposit' },
       { k:'amount_from', l:'轉出金額', type:'num', req:1, show: f => f.type !== 'deposit' },
-      { k:'fx_rate', l:'換匯匯率（USD/TWD）', type:'num', show: f => f.type === 'transfer' && (DB.accounts[f.from_account_id] || {}).currency !== (DB.accounts[f.to_account_id] || {}).currency },
+      { k:'fx_rate', l:'換匯匯率（外幣兌台幣）', type:'num', show: f => f.type === 'transfer' && (DB.accounts[f.from_account_id] || {}).currency !== (DB.accounts[f.to_account_id] || {}).currency },
       { k:'amount_to', l:'轉入金額（空白依匯率）', type:'num', show: f => f.type === 'transfer' },
       { k:'source', l:'資金來源', type:'seg', opts: () => [['自有','自有'],['借款','借款']], def:'自有', show: f => f.type === 'deposit' },
       { k:'loan_id', l:'借款', type:'select', opts: loanOpts, show: f => f.type === 'deposit' && f.source === '借款' },
@@ -791,7 +1258,7 @@ function schema(table) {
     accounts: { title:'帳戶', fields:[
       { k:'name', l:'帳戶名稱', type:'text', req:1, full:1, ph:'元大台幣交割戶' },
       { k:'type', l:'類型', type:'select', opts: () => ['台幣交割戶','複委託','海外券商','基金平台','其他'].map(x => [x,x]), req:1 },
-      { k:'currency', l:'幣別', type:'seg', opts: () => [['TWD','TWD'],['USD','USD']], def:'TWD' },
+      { k:'currency', l:'幣別', type:'select', opts: () => CURS.map(c => [c, c]), def:'TWD' },
       { k:'broker', l:'券商', type:'text' },
       { k:'fee_rate', l:'手續費率', type:'num', ph:'0.001425' },
       { k:'fee_discount', l:'折扣', type:'num', ph:'0.6 = 6 折' },
@@ -800,15 +1267,20 @@ function schema(table) {
     ] },
     funds: { title:'基金', fields:[
       { k:'name', l:'基金名稱', type:'text', req:1, full:1 },
-      { k:'currency', l:'幣別', type:'seg', opts: () => [['TWD','TWD'],['USD','USD']], def:'TWD' },
+      { k:'currency', l:'幣別', type:'select', opts: () => CURS.map(c => [c, c]), def:'TWD' },
       { k:'asset_class', l:'類別', type:'seg', opts: () => [['股','股'],['債','債']], def:'股' },
       { k:'region', l:'區域', type:'seg', opts: () => [['台','台'],['美','美'],['全球','全球']], def:'全球', full:1 },
       { k:'latest_nav', l:'最新淨值', type:'num' },
+      { k:'target_pct', l:'逐檔目標（%）', type:'num' },
       { k:'nav_date', l:'淨值日期', type:'date', def: today },
+      { k:'nav_code', l:'MoneyDJ 基金代碼（填了就自動更新淨值）', type:'text', upper:1, full:1, ph:'例：ACCP205，在 MoneyDJ 基金網址 a= 後面' },
     ] },
     symbols: { title:'代號覆寫', fields:[
-      { k:'market', l:'市場', type:'seg', opts: () => [['TW','台股'],['US','美股']], def:'TW' },
+      { k:'market', l:'市場', type:'seg', opts: () => [['TW','台股'],['US','美股'],['INTL','其他']], def:'TW', full:1 },
       { k:'symbol', l:'代號', type:'text', req:1, upper:1 },
+      { k:'region', l:'區域（台美比）', type:'seg', opts: () => [['','自動'],['台','台'],['美','美'],['全球','全球']], def:'', full:1 },
+      { k:'currency', l:'報價幣別', type:'select', opts: () => [['GBP','GBP'],['USD','USD'],['EUR','EUR'],['JPY','JPY'],['HKD','HKD']], show: f => f.market === 'INTL' },
+      { k:'target_pct', l:'逐檔目標（%）', type:'num' },
       { k:'name', l:'名稱', type:'text' },
       { k:'asset_class', l:'類別', type:'seg', opts: () => [['','自動'],['股','股'],['債','債']], def:'' },
       { k:'tax_type', l:'稅別', type:'select', opts: () => [['','自動'],['股票','股票'],['ETF','ETF'],['債券ETF','債券ETF']] },
@@ -819,7 +1291,8 @@ function schema(table) {
   return S[table];
 }
 
-let FORM = null;
+let FORM = null, PARENT = null;
+const NEWABLE = { fund_id: 'funds', account_id: 'accounts', from_account_id: 'accounts', to_account_id: 'accounts', loan_id: 'loans' };
 function openForm(table, id, preset) {
   const sc = schema(table); const existing = id ? { ...DB[table][id] } : null;
   const f = existing || {};
@@ -829,6 +1302,7 @@ function openForm(table, id, preset) {
     Object.assign(f, preset || {});
     if (table === 'trades' && f.account_id && DB.accounts[f.account_id] && DB.accounts[f.account_id].currency === 'USD') f.market = 'US';
   }
+  if (table === 'dividends' && existing) f.mode = blank(existing.amount) ? 'per' : 'amount';
   FORM = { table, id, f, confirmDel: false };
   drawForm();
 }
@@ -839,14 +1313,14 @@ function drawForm() {
     const v = f[fd.k] ?? '';
     let ctl;
     if (fd.type === 'seg') ctl = `<div class="seg">${fd.opts().map(([k,l]) => `<button type="button" data-seg="${fd.k}" data-val="${esc(k)}" class="${String(v) === String(k) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-    else if (fd.type === 'select') { const o = fd.opts(); ctl = `<select class="inp" id="f_${fd.k}" data-fk="${fd.k}"><option value="">請選擇</option>${o.map(([k,l]) => `<option value="${esc(k)}" ${String(v) === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`; }
-    else ctl = `<input class="inp" id="f_${fd.k}" data-fk="${fd.k}" type="${fd.type === 'date' ? 'date' : 'text'}" ${fd.type === 'num' ? 'inputmode="decimal"' : ''} value="${esc(v)}" placeholder="${esc(fd.ph || '')}" ${fd.upper ? 'autocapitalize="characters"' : ''}>`;
-    return `<div class="f ${fd.full || fd.type === 'seg' && fd.opts().length > 2 ? 'full' : ''}"><label for="f_${fd.k}">${fd.l}${fd.req ? '' : ''}</label>${ctl}</div>`;
+    else if (fd.type === 'select') { const o = fd.opts(); ctl = `<select class="inp" id="f_${fd.k}" data-fk="${fd.k}"><option value="">請選擇</option>${o.map(([k,l]) => `<option value="${esc(k)}" ${String(v) === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('')}${NEWABLE[fd.k] ? `<option value="__new__">＋ 新增${schema(NEWABLE[fd.k]).title}…</option>` : ''}</select>${NEWABLE[fd.k] && !o.length ? `<span class="hint">還沒有${schema(NEWABLE[fd.k]).title}，選「＋ 新增${schema(NEWABLE[fd.k]).title}…」建立</span>` : ''}`; }
+    else ctl = `<input class="inp" id="f_${fd.k}" data-fk="${fd.k}" type="${fd.type === 'date' ? 'date' : 'text'}" ${fd.type === 'num' ? 'inputmode="decimal"' : ''} value="${esc(v)}" placeholder="${esc((typeof fd.ph === 'function' ? fd.ph(f) : fd.ph) || '')}" ${fd.upper ? 'autocapitalize="characters"' : ''}>`;
+    return `<div class="f ${fd.full || fd.type === 'seg' && fd.opts().length > 2 ? 'full' : ''}"><label for="f_${fd.k}">${typeof fd.l === 'function' ? fd.l(f) : fd.l}</label>${ctl}</div>`;
   }).join('');
   const pv = sc.preview ? sc.preview(f) : '';
   $('#layer').innerHTML = `<div class="sheet-bg" data-close="1"><div class="sheet" role="dialog" aria-modal="true" aria-label="${sc.title}">
     <h3>${id ? '編輯' : '新增'}${sc.title}<button class="iconbtn x" data-act="closeForm" aria-label="關閉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></h3>
-    <form class="form" id="theForm" autocomplete="off">${html}<div class="preview" id="pv" ${pv ? '' : 'hidden'}>${pv}</div></form>
+    ${table === 'symbols' && f.symbol ? infoBox(f.market, f.symbol) : ''}<form class="form" id="theForm" autocomplete="off">${html}<div class="preview" id="pv" ${pv ? '' : 'hidden'}>${pv}</div></form>
     <div id="formErr" class="hint up"></div>
     <div class="actions">${id ? '<button class="btn danger" data-act="askDel">刪除</button>' : ''}<span class="grow"></span><button class="btn" data-act="closeForm">取消</button><button class="btn pri" data-act="saveForm">儲存</button></div>
     ${FORM.confirmDel ? '<div class="confirm">確定刪除這筆？<span class="grow"></span><button class="btn sm" data-act="cancelDel">取消</button><button class="btn sm danger" data-act="doDel">刪除</button></div>' : ''}
@@ -860,23 +1334,31 @@ async function saveForm() {
   const { table, id, f } = FORM; const sc = schema(table);
   const vis = sc.fields.filter(fd => !fd.show || fd.show(f));
   const miss = vis.filter(fd => fd.req && blank(f[fd.k]));
-  if (miss.length) { $('#formErr').textContent = '請填寫：' + miss.map(m => m.l).join('、'); return; }
+  if (miss.length) { $('#formErr').textContent = '請填寫：' + miss.map(m => typeof m.l === 'function' ? m.l(f) : m.l).join('、'); return; }
   const row = { id: id || uuid() };
-  sc.fields.forEach(fd => { let v = f[fd.k]; if (fd.show && !fd.show(f)) v = ''; if (fd.upper && v) v = String(v).trim().toUpperCase(); if (fd.type === 'num' && !blank(v)) v = String(num(v)); if (row[fd.k] === undefined || (v !== '' && v !== undefined)) row[fd.k] = v ?? ''; });
+  sc.fields.filter(fd => !fd.ui).forEach(fd => { let v = f[fd.k]; if (fd.show && !fd.show(f)) v = ''; if (fd.upper && v) v = String(v).trim().toUpperCase(); if (fd.type === 'num' && !blank(v)) v = String(num(v)); if (row[fd.k] === undefined || (v !== '' && v !== undefined)) row[fd.k] = v ?? ''; });
   if (table === 'cash_flows' && row.type === 'deposit') row.amount_from = '';
+  if (PARENT && !id) {            // 從上一層表單「＋ 新增」過來：存好後回到上一層並選取
+    const parent = PARENT; PARENT = null; closeForm();
+    await saveRows(table, [row]);
+    FORM = parent; FORM.f[parent.key] = row.id; drawForm(); return;
+  }
   closeForm();
   await saveRows(table, [row]);
   // 新增美股交易或外幣基金時自動補成交匯率
   if (connected() && ['trades','fund_trades'].includes(table) && blank(row.fx_rate)) {
-    const isUSD = table === 'trades' ? row.market === 'US' : (DB.funds[row.fund_id] || {}).currency === 'USD';
-    if (isUSD) fillFx(table, row.id, row.date);
+    const cur = table === 'trades' ? (row.market === 'TW' ? 'TWD' : row.market === 'US' ? 'USD' : row.currency) : ((DB.funds[row.fund_id] || {}).currency || 'TWD');
+    if (cur && cur !== 'TWD') fillFx(table, row.id, row.date, cur);
   }
   if (connected() && table === 'trades' && !DB.prices[`${row.market}|${row.symbol}`]) refreshQuotes([{ market: row.market, symbol: row.symbol }], true);
 }
-async function fillFx(table, id, date) {
-  try { const j = await api('fxOn', { dates: [date] }); const fx = j.data[date]; if (fx) await saveRows(table, [{ ...DB[table][id], fx_rate: String(fx) }]); } catch (e) {}
+async function fillFx(table, id, date, currency) {
+  try { const j = await api('fxOn', { dates: [date], currency: currency || 'USD' }); const fx = j.data[date]; if (fx) await saveRows(table, [{ ...DB[table][id], fx_rate: String(fx) }]); } catch (e) {}
 }
-function closeForm() { FORM = null; $('#layer').innerHTML = ''; }
+function closeForm() {
+  FORM = null; $('#layer').innerHTML = '';
+  if (PARENT) { const p = PARENT; PARENT = null; FORM = p; drawForm(); }   // 取消新增：回到上一層表單
+}
 
 /* ================= 存取與同步 ================= */
 async function saveRows(table, list) {
@@ -915,24 +1397,51 @@ async function syncAll() {
 function heldSymbols() {
   const set = new Map();
   R.holdings.filter(h => h.qty > 0).forEach(h => { const o = symOverride(h.market, h.symbol); if (o && !blank(o.manual_price)) return; set.set(h.key, { market: h.market, symbol: h.symbol, quote_symbol: o && o.quote_symbol || '' }); });
+  // 有設逐檔目標、還沒持有的標的也抓價，才能算建議股數
+  rows('symbols').filter(o => num(o.target_pct) > 0 && blank(o.manual_price)).forEach(o => { const k = `${o.market}|${String(o.symbol).toUpperCase()}`;
+    if (!set.has(k)) set.set(k, { market: o.market, symbol: String(o.symbol).toUpperCase(), quote_symbol: o.quote_symbol || '' }); });
   return [...set.values()];
 }
-async function refreshQuotes(list, quiet) {
-  const j = await api('refreshQuotes', { symbols: list });
+async function refreshQuotes(list, quiet, funds) {
+  const j = await api('refreshQuotes', { symbols: list, funds: funds || [] });
   const d = j.data;
-  (d.quotes || []).forEach(q => { if (q.price) DB.prices[`${q.market}|${q.symbol}`] = { id: `${q.market}|${q.symbol}`, market: q.market, symbol: q.symbol, price: String(q.price), prev_close: String(q.prev_close || ''), name: q.name || '', source: q.source, fetched_at: q.fetched_at }; });
-  if (d.fx) DB.prices['FX|USDTWD'] = { id:'FX|USDTWD', market:'FX', symbol:'USDTWD', price: String(d.fx), fetched_at: d.fetched_at };
+  (d.quotes || []).forEach(q => { if (q.price) DB.prices[`${q.market}|${q.symbol}`] = { id: `${q.market}|${q.symbol}`, market: q.market, symbol: q.symbol, price: String(q.price), prev_close: String(q.prev_close || ''), name: q.name || '', source: q.source, fetched_at: q.fetched_at, currency: q.currency || '' }; });
+  applyRates(d.rates || (d.fx ? { USD: d.fx } : {}), d.fetched_at);
+  (d.funds || []).forEach(r => { DB.funds[r.id] = { ...(DB.funds[r.id] || {}), ...r }; });
   if (!quiet) CFG.lastQuote = d.fetched_at;
   persist(); render();
   return d;
 }
 let refreshing = false;
+function applyRates(rates, at) {
+  Object.entries(rates || {}).forEach(([c, v]) => { if (num(v)) DB.prices['FX|' + c + 'TWD'] = { id: 'FX|' + c + 'TWD', market: 'FX', symbol: c + 'TWD', price: String(v), fetched_at: at || '' }; });
+}
+/** 訪客：讀每日存檔的公開報價，只更新價格，不碰任何紀錄 */
+async function refreshPublic() {
+  const res = await fetch(PUBLIC_QUOTES_URL + '?action=public');
+  const j = await res.json(); if (!j.ok || !j.quotes) throw new Error('存檔讀取失敗');
+  Object.entries(j.quotes).forEach(([k, q]) => { const [m, sym] = k.split('|');
+    DB.prices[k] = { id: k, market: m, symbol: sym, price: String(q.price), prev_close: String(q.prev_close || ''), name: q.name || '', source: '每日存檔', fetched_at: q.fetched_at || j.updatedAt, currency: q.currency || '' }; });
+  applyRates(j.rates, j.updatedAt);
+  CFG.lastQuote = j.updatedAt; persist(); render();
+  return j;
+}
+async function saveDaily() {
+  const t = today();
+  await saveRows('daily', [{ id: 'day-' + t, date: t, total_assets: String(Math.round(R.totalAssets)), mv: String(Math.round(R.mvTWD)),
+    cash: String(Math.round(R.cashTWD)), fx: String(round2(R.fxNow * 1000) / 1000), source: 'app' }]);
+}
 async function doRefresh() {
   if (refreshing) return; refreshing = true; $('#refreshBtn').classList.add('spin');
   try {
-    if (!connected()) { await new Promise(r => setTimeout(r, 500)); toast('示範模式不連線，價格為範例'); return; }
+    if (!connected()) {
+      if (!PUBLIC_QUOTES_URL) { await new Promise(r => setTimeout(r, 500)); toast('示範模式不連線，價格為範例'); return; }
+      const j = await refreshPublic(); toast('已載入每日存檔報價（' + stampText().replace('股價 ', '') + '）'); return;
+    }
     await syncAll(); render();
-    const d = await refreshQuotes(heldSymbols());
+    await ensureSnapshots();
+    const d = await refreshQuotes(heldSymbols(), false, R.fundHoldings.filter(f => f.nav_code && f.units > 0).map(f => ({ id: f.id, code: f.nav_code })));
+    await saveDaily();
     toast(d.failed && d.failed.length ? `已更新，${d.failed.length} 檔沒有報價：${d.failed.join('、')}` : '股價已更新', d.failed && d.failed.length ? 4500 : 2000);
   } catch (e) { toast('更新失敗：' + e.message, 4000); }
   finally { refreshing = false; $('#refreshBtn').classList.remove('spin'); }
@@ -940,13 +1449,18 @@ async function doRefresh() {
 
 /* ================= 事件 ================= */
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-tab],[data-act],[data-new],[data-edit],[data-hold],[data-recf],[data-seg],[data-adjust],[data-sym],[data-close]');
+  const b = e.target.closest('[data-drange],[data-theme-set],[data-tab],[data-act],[data-new],[data-edit],[data-hold],[data-recf],[data-incyear],[data-snapnew],[data-snap],[data-seg],[data-adjust],[data-sym],[data-close]');
   if (!b) return;
   if (b.dataset.close && e.target !== b) return;
   if (b.dataset.close) return closeForm();
+  if (b.dataset.drange) { UI.dailyRange = b.dataset.drange; return render(); }
+  if (b.dataset.themeSet) { lsSet('pf_theme', b.dataset.themeSet); applyTheme(); return render(); }
   if (b.dataset.tab) { UI.tab = b.dataset.tab; render(); window.scrollTo(0, 0); return; }
   if (b.dataset.hold) { UI.holdTab = b.dataset.hold; return render(); }
   if (b.dataset.recf) { UI.recFilter = b.dataset.recf; return render(); }
+  if (b.dataset.incyear) { UI.incYear = Number(b.dataset.incyear); return render(); }
+  if (b.dataset.snapnew) { const y = Number(b.dataset.snapnew); if (connected() && !rows('year_end').some(x => Number(x.year) === y)) { try { toast('擷取年底價格中…'); const j = await api('yearEnd', { year: y }); (j.data.rows || []).forEach(r => DB.year_end[r.id] = r); persist(); } catch (e) { toast('擷取失敗，改用目前價格：' + e.message, 4000); } } await saveSnapshot(y); toast(`已建立 ${y} 年底存檔`); return; }
+  if (b.dataset.snap) { await saveSnapshot(Number(b.dataset.snap)); toast(`已重新計算 ${b.dataset.snap} 年底存檔`); return; }
   if (b.dataset.new) return openForm(b.dataset.new);
   if (b.dataset.edit) { const [t, id] = b.dataset.edit.split(':'); return openForm(t, id); }
   if (b.dataset.sym) {
@@ -961,6 +1475,13 @@ document.addEventListener('click', async e => {
   if (a === 'askDel') { FORM.confirmDel = true; return drawForm(); }
   if (a === 'cancelDel') { FORM.confirmDel = false; return drawForm(); }
   if (a === 'doDel') { const { table, id } = FORM; closeForm(); await removeRow(table, id); toast('已刪除'); return; }
+  if (a === 'blankStart') { TABLES.forEach(t => DB[t] = {}); const now = new Date().toISOString();
+    Object.entries({ tax_stock:'0.003', tax_etf:'0.001', tax_bond_etf:'0', nhi_rate:'0.0211', nhi_min:'20000', us_wht:'0.3', remit_fee:'10', tw_fee_rate:'0.001425', tw_fee_min:'20', fx_fallback:'32', snapshot_start_year: String(curYear()) })
+      .forEach(([k,v]) => DB.params['params_' + k] = { id:'params_' + k, key:k, value:v, updated_at: now });
+    Object.entries({ monthly_invest:'30000', tw_pct:'50', us_pct:'50', stock_pct:'70', bond_pct:'30', band_pct:'5' })
+      .forEach(([k,v]) => DB.targets['targets_' + k] = { id:'targets_' + k, key:k, value:v, updated_at: now });
+    persist(); UI.tab = 'set'; render(); toast('已清空，先到「帳戶」新增你的帳戶'); return; }
+  if (a === 'pickAcct') { FORM.f.account_id = b.dataset.acct; drawForm(); return; }
   if (a === 'calcNew') { UI.newMoney = $('#newMoney').value; $('#newMoneyOut').innerHTML = newMoneyOut(); return; }
   if (a === 'newFund') return openForm('funds');
   if (a === 'saveTargets') { await saveKV('targets', '[data-target]', 'target'); toast('目標已儲存'); return; }
@@ -979,6 +1500,12 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'holdAcct') { UI.holdAcct = el.value; return render(); }
+  if (el.dataset.tgt) { saveTarget(el.dataset.tgt, el.value); return; }
+  if (el.id === 'tickerCash') { UI.newMoney = el.value; return render(); }
+  if (FORM && el.dataset.fk && el.tagName === 'SELECT' && el.value === '__new__') {
+    PARENT = { ...FORM, f: { ...FORM.f, [el.dataset.fk]: '' }, key: el.dataset.fk, confirmDel: false };
+    const target = NEWABLE[el.dataset.fk]; FORM = null; openForm(target); return;
+  }
   if (FORM && el.dataset.fk && el.tagName === 'SELECT') {
     FORM.f[el.dataset.fk] = el.value;
     if (FORM.table === 'trades' && el.dataset.fk === 'account_id' && !FORM.id) { const ac = DB.accounts[el.value]; if (ac) FORM.f.market = ac.currency === 'USD' ? 'US' : 'TW'; }
@@ -1047,7 +1574,7 @@ function loadDemo() {
   TABLES.forEach(t => DB[t] = {});
   const put = (t, r) => { r.id = r.id || uuid(); r.created_at = r.updated_at = '2026-01-01T00:00:00Z'; r.deleted = ''; DB[t][r.id] = r; };
   const y = new Date().getFullYear(), Y = String(y), PY = String(y - 1);
-  const P = { tax_stock:'0.003', tax_etf:'0.001', tax_bond_etf:'0', nhi_rate:'0.0211', nhi_min:'20000', us_wht:'0.3', remit_fee:'10', tw_fee_rate:'0.001425', tw_fee_min:'20', fx_fallback:'32' };
+  const P = { tax_stock:'0.003', tax_etf:'0.001', tax_bond_etf:'0', nhi_rate:'0.0211', nhi_min:'20000', us_wht:'0.3', remit_fee:'10', tw_fee_rate:'0.001425', tw_fee_min:'20', fx_fallback:'32', snapshot_start_year: PY };
   Object.entries(P).forEach(([k,v]) => put('params', { id:'params_' + k, key:k, value:v }));
   const T = { monthly_invest:'200000', tw_pct:'60', us_pct:'40', stock_pct:'70', bond_pct:'30', band_pct:'5' };
   Object.entries(T).forEach(([k,v]) => put('targets', { id:'targets_' + k, key:k, value:v }));
@@ -1056,12 +1583,18 @@ function loadDemo() {
   put('accounts', { id:'A3', name:'元大複委託', type:'複委託', currency:'USD', broker:'元大證券', fee_rate:'0.001', fee_discount:'1', fee_min:'0', sort:'3' });
   put('accounts', { id:'A4', name:'基富通', type:'基金平台', currency:'TWD', broker:'基富通', sort:'4' });
   put('loans', { id:'L1', name:'理財型房貸（範例）', principal:'2000000', rate:'2.55', start_date: PY + '-10-15', end_date:'', invested_amount:'', interest_paid_override:'' });
+  put('cash_flows', { date: PY + '-02-01', type:'deposit', to_account_id:'A2', amount_to:'600000', source:'自有', note:'' });
   put('cash_flows', { date: PY + '-12-20', type:'deposit', to_account_id:'A1', amount_to:'1200000', source:'自有', note:'' });
   put('cash_flows', { date: PY + '-12-20', type:'deposit', to_account_id:'A1', amount_to:'1500000', source:'借款', loan_id:'L1', note:'房貸撥款' });
   put('cash_flows', { date: PY + '-12-22', type:'deposit', to_account_id:'A2', amount_to:'650000', source:'自有', note:'' });
   put('cash_flows', { date: Y + '-01-30', type:'transfer', from_account_id:'A1', to_account_id:'A3', amount_from:'500000', fx_rate:'31.60', amount_to:'', note:'換匯' });
   put('cash_flows', { date: Y + '-03-25', type:'deposit', to_account_id:'A4', amount_to:'260000', source:'自有', note:'' });
   const tr = (date, acct, market, symbol, side, qty, price, extra) => put('trades', { date, account_id:acct, market, symbol, side, qty:String(qty), price:String(price), fee:'', tax:'', fx_rate:'', note:'', ...(extra || {}) });
+  [[3,150],[5,152],[7,170],[9,165],[11,182]].forEach(([m, px]) => tr(`${PY}-${pad(m)}-06`, 'A2', 'TW', '0050', 'buy', 800, px));
+  put('dividends', { ex_date: PY + '-07-17', pay_date: PY + '-08-12', account_id:'A2', kind:'stock', market:'TW', symbol:'0050', per_share:'2.0' });
+  put('dividends', { ex_date: PY + '-10-20', pay_date: PY + '-11-14', account_id:'A2', kind:'stock', market:'TW', symbol:'0050', amount:'1590' });
+  put('year_end', { id: PY + '|TW|0050', year: PY, key:'TW|0050', price:'188', as_of: PY + '-12-31', source:'範例' });
+  put('year_end', { id: PY + '|FX|USDTWD', year: PY, key:'FX|USDTWD', price:'32.1', as_of: PY + '-12-31', source:'範例' });
   tr(Y + '-01-15', 'A1', 'TW', '2330', 'buy', 1000, 1050);
   tr(Y + '-02-05', 'A3', 'US', 'AAPL', 'buy', 20, 230, { fx_rate:'31.55' });
   tr(Y + '-02-05', 'A3', 'US', 'VOO', 'buy', 10, 520, { fx_rate:'31.55' });
@@ -1072,7 +1605,7 @@ function loadDemo() {
   const p50 = [180, 176, 182, 171, 186, 190, 194, 188, 196, 201, 198, 203];
   const elapsed = new Date().getMonth() + 1;
   for (let m = 1; m <= elapsed; m++) tr(`${Y}-${pad(m)}-06`, 'A2', 'TW', '0050', 'buy', m === 3 ? 1000 : 150, p50[m-1]);
-  put('funds', { id:'F1', name:'範例－台灣科技股票基金', currency:'TWD', asset_class:'股', region:'台', latest_nav:'131.2', nav_date: today() });
+  put('funds', { id:'F1', name:'範例－台灣科技股票基金', currency:'TWD', asset_class:'股', region:'台', latest_nav:'131.2', nav_date: today(), target_pct:'5' });
   put('funds', { id:'F2', name:'範例－全球投資級債券基金', currency:'USD', asset_class:'債', region:'全球', latest_nav:'25.6', nav_date: today() });
   put('fund_trades', { date: Y + '-04-01', account_id:'A4', fund_id:'F1', side:'sub', units:'500', nav:'120', fee:'900', fx_rate:'' });
   put('fund_trades', { date: Y + '-07-01', account_id:'A4', fund_id:'F2', side:'sub', units:'200', nav:'25', fee:'50', fx_rate:'31.80' });
@@ -1082,15 +1615,29 @@ function loadDemo() {
   put('dividends', { ex_date: Y + '-08-11', pay_date: Y + '-08-14', account_id:'A3', kind:'stock', market:'US', symbol:'AAPL', per_share:'0.26', fx_rate:'' });
   put('dividends', { ex_date: Y + '-09-30', pay_date: Y + '-10-08', account_id:'A4', kind:'fund', fund_id:'F2', per_share:'0.08', fx_rate:'32.0' });
   put('lending', { date: Y + '-09-05', account_id:'A1', symbol:'2330', qty:'500', gross:'3200', fee:'960', tax:'0' });
-  put('symbols', { market:'US', symbol:'BND', name:'Vanguard 總體債券 ETF', asset_class:'債', tax_type:'', quote_symbol:'', manual_price:'' });
+  put('symbols', { market:'US', symbol:'BND', name:'Vanguard 總體債券 ETF', asset_class:'債', tax_type:'', quote_symbol:'', manual_price:'', target_pct:'10' });
+  [['TW','0050','25'],['TW','2330','15'],['US','VOO','20'],['US','AAPL','5'],['TW','00679B','10']].forEach(([m, sy, t]) => put('symbols', { market:m, symbol:sy, target_pct:t }));
+  put('symbols', { market:'INTL', symbol:'VALU.L', name:'Vanguard FTSE All-World（倫敦）', currency:'USD', region:'全球', target_pct:'10' });
+  put('prices', { id:'INTL|VALU.L', market:'INTL', symbol:'VALU.L', price:'142.5', prev_close:'141.8', name:'Vanguard FTSE All-World', source:'範例', fetched_at:'', currency:'USD' });
+  put('prices', { id:'FX|GBPTWD', market:'FX', symbol:'GBPTWD', price:'41.2', name:'GBP/TWD', source:'範例', fetched_at:'' });
   const px = { 'TW|2330':['1450','台積電'], 'TW|0050':['205','元大台灣50'], 'TW|00679B':['27.8','元大美債20年'], 'US|AAPL':['268','Apple Inc'], 'US|VOO':['612','Vanguard S&P 500 ETF'], 'US|BND':['74.5','Vanguard Total Bond Market ETF'] };
   Object.entries(px).forEach(([k,[p,n]]) => { const [m,s] = k.split('|'); put('prices', { id:k, market:m, symbol:s, price:p, name:n, source:'範例', fetched_at:'' }); });
   put('prices', { id:'FX|USDTWD', market:'FX', symbol:'USDTWD', price:'31.2', name:'USD/TWD', source:'範例', fetched_at:'' });
 }
 
 /* ================= 啟動 ================= */
+function applyTheme() { const t = lsGet('pf_theme', 'auto'); if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; }
+applyTheme();
 loadDB();
 render();
+if (!connected() && !rows('daily').length) {   // 示範：產生一段範例走勢
+  const end = R.totalAssets; let v = end * 0.82; const n = 150;
+  for (let i = n; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); const ds = dstr(d);
+    v = i ? v * (1 + (Math.sin(i / 9) * 0.004) + 0.0013) : end;
+    DB.daily['day-' + ds] = { id: 'day-' + ds, date: ds, total_assets: String(Math.round(v)), source: '範例' }; }
+  persist(); render();
+}
+if (!connected() && !rows('snapshots').length) saveSnapshot(startYear()).catch(() => {});
 if (connected()) doRefresh();
 try { if ('serviceWorker' in navigator && /^https:$/.test(location.protocol) && !/claude/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 </script>
