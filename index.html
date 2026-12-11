@@ -1508,7 +1508,7 @@ document.addEventListener('change', e => {
   }
   if (FORM && el.dataset.fk && el.tagName === 'SELECT') {
     FORM.f[el.dataset.fk] = el.value;
-    if (FORM.table === 'trades' && el.dataset.fk === 'account_id' && !FORM.id) { const ac = DB.accounts[el.value]; if (ac) FORM.f.market = ac.currency === 'USD' ? 'US' : 'TW'; }
+    if (FORM.table === 'trades' && el.dataset.fk === 'account_id' && !FORM.id) { const ac = DB.accounts[el.value]; if (ac && FORM.f.market !== 'INTL') FORM.f.market = ac.currency === 'USD' ? 'US' : ac.currency === 'TWD' ? 'TW' : 'INTL'; }
     drawForm();
   }
 });
