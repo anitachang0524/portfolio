@@ -218,7 +218,7 @@ input.inp.tgt-in{width:72px;text-align:right;padding:6px 8px;font-size:16px}
 <script>
 'use strict';
 /* ================= 基本工具 ================= */
-const TABLES = ['accounts','trades','fund_trades','funds','dividends','lending','cash_flows','loans','symbols','targets','params','prices','year_end','snapshots','daily','cf_items','cf_months'];
+const TABLES = ['accounts','trades','fund_trades','funds','dividends','lending','cash_flows','loans','symbols','targets','params','prices','year_end','snapshots','daily','cf_items','cf_months','loan_schedule'];
 /* 訪客模式：填入你的 Apps Script /exec 網址（不含金鑰）。沒連線的人按重新整理時讀每日存檔報價；空字串＝停用 */
 const PUBLIC_QUOTES_URL = '';
 const $ = s => document.querySelector(s);
@@ -432,9 +432,10 @@ function compute() {
     bal[id] = (bal[id] || 0) + v;
   };
   trades.filter(t => t.opening !== '1').forEach(t => add(t.account_id, t.side === 'buy' ? -t.total : t.total, t.cur, t.fx));   // 期初庫存不動用現金
-  fundTrades.forEach(t => add(t.account_id, t.side === 'sub' ? -t.total : t.total, t.cur, t.fx));
-  dividends.forEach(d => add(d.account_id, d.net, d.cur, d.fx));
-  lending.forEach(l => add(l.account_id, l.net, 'TWD', 1));
+  fundTrades.filter(t => t.opening !== '1').forEach(t => add(t.account_id, t.side === 'sub' ? -t.total : t.total, t.cur, t.fx));   // 期初基金同樣不動用現金
+  // 期初日之前入帳的配息、借券屬於期初以前，不再加進帳戶現金（期初現金由你校正）
+  dividends.filter(d => !openDate || (d.pay || '') >= openDate).forEach(d => add(d.account_id, d.net, d.cur, d.fx));
+  lending.filter(l => !openDate || (l.date || '') >= openDate).forEach(l => add(l.account_id, l.net, 'TWD', 1));
   const flows = rows('cash_flows').map(c => {
     const from = DB.accounts[c.from_account_id], to = DB.accounts[c.to_account_id];
     const fromCur = from ? from.currency : 'TWD', toCur = to ? to.currency : 'TWD';
@@ -500,30 +501,45 @@ function compute() {
   holdings.forEach(h => { h.xirr = xirr(flowSet(t => t.key === h.key, NO, d => d.kind !== 'fund' && `${d.market}|${d.symbol}` === h.key, l => h.market === 'TW' && l.symbol === h.symbol, h.qty > 0 ? h.mvTWD : 0)); });
   fundHoldings.forEach(f => { f.xirr = xirr(flowSet(NO, t => t.fund_id === f.id, d => d.kind === 'fund' && d.fund_id === f.id, NO, f.units > 0 ? f.mvTWD : 0)); });
 
-  // 借款
+  // 借款：有「每月還款表」就用表上的還款額與利息；沒有就以 本金 × 利率 ÷ 12 估算（只繳息）
+  const cm = td.slice(0, 7), win = Array.from({ length: 12 }, (_, i) => shiftMonth(cm, i - 11));   // 近 12 個月（含本月）
+  const schedBy = {}; rows('loan_schedule').forEach(x => { (schedBy[x.loan_id] || (schedBy[x.loan_id] = {}))[x.month] = x; });
   const loans = rows('loans').map(l => {
-    const principal = num(l.principal), rate = num(l.rate) / 100;
+    const principal = num(l.principal), rate = num(l.rate) / 100, kind = l.kind === 'mortgage' ? 'mortgage' : 'invest';
+    const sch = schedBy[l.id] || {}, hasSched = Object.keys(sch).length > 0;
+    const activeIn = m => (!l.start_date || l.start_date.slice(0, 7) <= m) && (!l.end_date || l.end_date.slice(0, 7) >= m);
+    const payOf = m => hasSched ? num((sch[m] || {}).amount) : (activeIn(m) ? Math.round(principal * rate / 12) : 0);
+    const intOf = m => { if (!hasSched) return payOf(m); const x = sch[m]; return x && !blank(x.interest) ? num(x.interest) : (num((x || {}).amount) ? null : 0); };   // null＝還款含本金、利息未知
     const fromFlows = flows.filter(c => c.type === 'deposit' && c.source === '借款' && c.loan_id === l.id)
       .reduce((s,c) => s + c.amtTo * (c.toCur === 'USD' ? (num(c.fx_rate) || fxNow) : 1), 0);
-    const invested = !blank(l.invested_amount) ? num(l.invested_amount) : fromFlows;
+    const invested = kind === 'mortgage' ? 0 : !blank(l.invested_amount) ? num(l.invested_amount) : fromFlows;
     const endD = l.end_date && l.end_date < td ? l.end_date : td;
-    const monthsPaid = l.start_date && l.start_date <= td ? monthsBetween(l.start_date, endD) : 0;
-    const monthly = Math.round(principal * rate / 12);
-    const paid = !blank(l.interest_paid_override) ? num(l.interest_paid_override) : monthly * monthsPaid;
-    return { ...l, principal, rate, invested, uninvested: Math.max(0, principal - invested), progress: principal ? invested/principal : 0, monthly, monthsPaid, paid, annual: principal * rate };
+    const monthsPaid = hasSched ? Object.keys(sch).filter(m => m <= cm && num(sch[m].amount)).length : (l.start_date && l.start_date <= td ? monthsBetween(l.start_date, endD) : 0);
+    const monthly = payOf(cm), monthlyInt = intOf(cm);
+    const pay12 = win.reduce((s, m) => s + payOf(m), 0);
+    const intUnknown = win.some(m => intOf(m) === null);
+    const int12 = win.reduce((s, m) => s + (intOf(m) ?? payOf(m)), 0);
+    const paidAuto = hasSched ? Object.keys(sch).filter(m => m <= cm).reduce((s, m) => s + (intOf(m) ?? payOf(m)), 0) : monthly * monthsPaid;
+    const paid = !blank(l.interest_paid_override) ? num(l.interest_paid_override) : paidAuto;
+    return { ...l, kind, principal, rate, hasSched, payOf, intOf, invested, uninvested: kind === 'mortgage' ? 0 : Math.max(0, principal - invested), progress: principal ? invested/principal : 0,
+      monthly, monthlyInt, monthsPaid, paid, pay12, int12, intUnknown, annual: int12, impliedRate: principal ? int12 / principal : rate };
   });
-  const loanSum = ['principal','invested','uninvested','paid','annual'].reduce((o,k) => (o[k] = sum(loans,k), o), {});
+  const invL = loans.filter(l => l.kind === 'invest');
+  const loanSum = ['principal','invested','uninvested','paid'].reduce((o,k) => (o[k] = sum(invL,k), o), {});   // 淨資產與借款投資只算投資用借款
+  ['pay12','int12','monthly'].forEach(k => loanSum[k] = sum(loans, k));                                       // 覆蓋率的分母算全部貸款
+  loanSum.annual = loanSum.int12; loanSum.intUnknown = loans.some(l => l.intUnknown);
   loanSum.progress = loanSum.principal ? loanSum.invested / loanSum.principal : 0;
   loanSum.afterPL = loanSum.invested * cumRet - loanSum.paid;
   loanSum.afterRet = loanSum.invested ? loanSum.afterPL / loanSum.invested : 0;
-  const y1 = addMonths(td, -12);
-  loanSum.income12 = dividends.filter(d => d.pay >= y1 && d.pay <= td).reduce((s,d) => s + d.twd, 0) + lending.filter(l => l.date >= y1 && l.date <= td).reduce((s,l) => s + l.twd, 0);
-  loanSum.coverage = loanSum.annual ? loanSum.income12 / loanSum.annual : 0;
+  const w0 = win[0] + '-01';   // 被動收入：近 12 個月（含本月）入帳的配息＋借券＋權益補償
+  loanSum.income12 = dividends.filter(d => d.pay >= w0 && d.pay <= td).reduce((s,d) => s + d.twd, 0) + lending.filter(l => l.date >= w0 && l.date <= td).reduce((s,l) => s + l.twd, 0);
+  loanSum.coverage = loanSum.int12 ? loanSum.income12 / loanSum.int12 : 0;        // 利息覆蓋率
+  loanSum.payCoverage = loanSum.pay12 ? loanSum.income12 / loanSum.pay12 : 0;     // 還款覆蓋率
 
   // 今年投入
   const monthsNet = Array(12).fill(0);
   trades.filter(t => t.opening !== '1' && t.date && t.date.startsWith(year)).forEach(t => monthsNet[Number(t.date.slice(5,7)) - 1] += t.side === 'buy' ? t.twd : -t.twd);
-  fundTrades.filter(t => t.date && t.date.startsWith(year)).forEach(t => monthsNet[Number(t.date.slice(5,7)) - 1] += t.side === 'sub' ? t.twd : -t.twd);
+  fundTrades.filter(t => t.opening !== '1' && t.date && t.date.startsWith(year)).forEach(t => monthsNet[Number(t.date.slice(5,7)) - 1] += t.side === 'sub' ? t.twd : -t.twd);
   const ytd = monthsNet.reduce((s,v) => s + v, 0);
   const target = num(T.monthly_invest);
   const invest = { year, months: monthsNet, elapsed, ytd, avg: ytd / elapsed, target,
@@ -600,18 +616,17 @@ const fundName = id => (DB.funds[id] && DB.funds[id].name) || '（未知基金�
 /* ================= 總覽 ================= */
 function pageHome() {
   const r = R;
-  const tpAlert = tickerPlan(r, 0).items.filter(i => i.flag);
-  const catAlert = r.alloc.flatMap(g => g.items.filter(i => i.flag).map(i => `${i.label} ${spct(i.dev)}`));
+    const catAlert = r.alloc.flatMap(g => g.items.filter(i => i.flag).map(i => `${i.label} ${spct(i.dev)}`));
   const openD = rows('trades').filter(t => t.opening === '1').reduce((m, t) => !m || t.date < m ? t.date : m, '');
   const dup = openD ? rows('trades').filter(t => t.opening !== '1' && t.date < openD).length : 0;
   const dupBox = dup ? `<div class="banner" style="background:var(--up-soft)"><b class="up">持股可能重複</b><span>期初庫存（${openD}）之前還有 ${dup} 筆股票交易沒有刪除，持股會被算兩次。請在 Apps Script 執行 startFromOpening，再回來按更新。</span></div>` : '';
-  const alertBox = (catAlert.length || tpAlert.length) ? `<div class="banner" style="background:var(--up-soft)"><b class="up">配置偏離</b><span>超過 ±${nf(r.band * 100)}%：${[...catAlert, ...tpAlert.slice(0, 4).map(i => `${esc(i.symbol || i.name)} ${spct(i.dev)}`)].join('、')}${tpAlert.length > 4 ? ` 等 ${tpAlert.length} 檔` : ''}。建議金額見下方「資產配置」與「逐檔目標」。</span></div>` : '';
+  const alertBox = catAlert.length ? `<div class="banner" style="background:var(--up-soft)"><b class="up">配置偏離</b><span>超過 ±${nf(r.band * 100)}%：${catAlert.join('、')}。建議金額見下方「資產配置與再平衡」。</span></div>` : '';
   const hero = `<section class="card hero">
-    <div class="lbl">淨資產（新台幣）</div>
+    <div class="lbl">淨資產（新台幣，總資產－投資用借款）</div>
     <div class="big">${money(r.netAssets)}</div>
     <div class="kv">
       <div><div class="k">總資產</div><div class="v">${money(r.totalAssets)}</div></div>
-      <div><div class="k">借款餘額</div><div class="v">${money(r.loanSum.principal)}</div></div>
+      <div><div class="k">投資用借款</div><div class="v">${money(r.loanSum.principal)}</div></div>
       <div><div class="k">累計總損益</div><div class="v ${cls(r.cumPL)}">${signed(r.cumPL)}</div></div>
       <div><div class="k">累計投報率</div><div class="v ${cls(r.cumRet)}">${spct(r.cumRet)}</div></div>
       <div><div class="k">年化報酬率</div><div class="v ${r.xirrAll == null ? 'muted' : cls(r.xirrAll)}">${r.xirrAll == null ? '—' : spct(r.xirrAll)}</div></div>
@@ -665,18 +680,26 @@ function pageHome() {
   </section>`;
 
   const L = r.loanSum;
-  const loanCard = r.loans.length ? `<section class="card"><h2>借款投資<span class="sub">只繳利息，利息由其他帳戶支付</span></h2>
-    <div class="bar" style="margin:4px 0 10px"><span style="width:${Math.min(100, L.progress*100)}%;background:var(--accent)"></span></div>
+  const covCls = v => v >= 1 ? 'down' : 'up';
+  const loanCard = r.loans.length ? `<section class="card"><h2>貸款與覆蓋率<span class="sub">近 12 個月（含本月）</span></h2>
     <div class="kv">
-      <div><div class="k">動用進度</div><div class="v">${pct(L.progress)}</div></div>
-      <div><div class="k">已投入</div><div class="v">${money(L.invested)}</div></div>
-      <div><div class="k">年利息</div><div class="v">${money(L.annual)}</div></div>
+      <div><div class="k">被動收入（配息＋借券＋權益補償）</div><div class="v">${money(L.income12)}</div></div>
+      <div><div class="k">利息</div><div class="v">${money(L.int12)}</div></div>
+      <div><div class="k">還款（本金＋利息）</div><div class="v">${money(L.pay12)}</div></div>
+      <div><div class="k">利息覆蓋率</div><div class="v ${covCls(L.coverage)}">${L.coverage.toFixed(2)}x</div></div>
+      <div><div class="k">還款覆蓋率</div><div class="v ${covCls(L.payCoverage)}">${L.payCoverage.toFixed(2)}x</div></div>
+      <div><div class="k">本月還款合計</div><div class="v">${money(L.monthly)}</div></div>
+    </div>
+    <div class="tblwrap" style="margin-top:12px"><table><thead><tr><th>貸款</th><th>類別</th><th>本月還款</th><th>其中利息</th><th>近 12 個月利息</th><th>本金</th></tr></thead><tbody>
+      ${r.loans.map(l => `<tr><td>${esc(l.name)}</td><td>${l.kind === 'mortgage' ? '房貸' : '投資用'}</td><td>${money(l.monthly)}</td><td>${l.monthlyInt == null ? '<span class="muted">未知</span>' : money(l.monthlyInt)}</td><td>${money(l.int12)}${l.intUnknown ? ' <span class="up">*</span>' : ''}</td><td>${l.principal ? money(l.principal) : '<span class="muted">—</span>'}</td></tr>`).join('')}
+    </tbody></table></div>
+    ${L.invested ? `<div class="kv" style="margin-top:12px">
+      <div><div class="k">投資用借款</div><div class="v">${money(L.principal)}</div></div>
       <div><div class="k">累計已付利息</div><div class="v">${money(L.paid)}</div></div>
       <div><div class="k">扣息後淨損益</div><div class="v ${cls(L.afterPL)}">${signed(L.afterPL)}</div></div>
       <div><div class="k">扣息後投報率</div><div class="v ${cls(L.afterRet)}">${spct(L.afterRet)}</div></div>
-      <div><div class="k">利息覆蓋倍數</div><div class="v ${L.coverage >= 1 ? 'down' : ''}">${L.coverage.toFixed(2)}x</div></div>
-    </div>
-    <p class="hint">借款部位以組合累計投報率估算；覆蓋倍數＝近 12 個月配息與借券 ÷ 年利息，≥ 1 代表現金流足以付息。</p></section>` : '';
+    </div>` : ''}
+    <p class="hint">利息覆蓋率＝被動收入 ÷ 利息；還款覆蓋率＝被動收入 ÷ 還款（含本金）。≥ 1 代表被動收入付得起。寬限期內還款額就是利息。${L.intUnknown ? '<br><span class="up">*</span> 有月份的還款已含本金、但沒有利息拆分，暫以還款額計，利息覆蓋率會偏低；之後在還款表補上利息即可。' : ''}淨資產只扣投資用借款，房貸不扣（房子不計入資產）。</p></section>` : '';
 
   return dupBox + alertBox + hero + `<div class="grid2">${cashCard}${allocCard}</div>` + tickerCard(r) + investCard + plCard + loanCard;
 }
@@ -847,11 +870,12 @@ function infoBox(market, symbol) {
 /* ================= 現金流 ================= */
 const CF_DEFAULT = [
   { id:'cf_salary', name:'薪資收入', type:'income', sort:'1' }, { id:'cf_side', name:'老公家用', type:'income', sort:'4' },
-  { id:'cf_passive', name:'被動收入（股利＋借券）', type:'income', auto:'passive', sort:'5' },
+  { id:'cf_passive', name:'被動收入（股利＋借券＋權益補償）', type:'income', auto:'passive', sort:'5' },
   { id:'cf_mortgage', name:'房貸', type:'expense', sort:'11' }, { id:'cf_loan_int', name:'借款利息', type:'expense', sort:'12' },
   { id:'cf_inv_mortgage', name:'理財房貸', type:'expense', auto:'loan_interest', sort:'13' }, { id:'cf_insurance', name:'保險', type:'expense', sort:'14' },
 ];
-const CF_AUTO = { passive: '自動：配息＋借券', loan_interest: '自動：借款利息' };
+const CF_AUTO_BASE = { passive: '自動：配息＋借券＋權益補償', loan_interest: '自動：全部貸款還款', loans_mortgage: '自動：房貸還款（還款表）' };
+const CF_AUTO = new Proxy(CF_AUTO_BASE, { get: (o, k) => o[k] || (String(k).startsWith('loan:') ? '自動：' + (((DB.loans || {})[String(k).slice(5)] || {}).name || '貸款') + '還款' : '') });
 function cfItems() {
   if (!rows('cf_items').length) {   // 第一次使用：建立預設項目（固定 id，多台裝置不會重複）
     const now = new Date().toISOString();
@@ -859,7 +883,7 @@ function cfItems() {
     if (connected()) OUTBOX.push({ table: 'cf_items', rows: CF_DEFAULT.map(x => DB.cf_items[x.id]) });
     persist();
   }
-  cfMerge();
+  cfMerge(); cfLoanAuto();
   return rows('cf_items').filter(x => x.active !== '0').sort((a, b) => num(a.sort) - num(b.sort));
 }
 /** v1.7 的獎金、加班費併入薪資收入：各月已填金額加總到薪資收入，兩個項目移除 */
@@ -883,15 +907,29 @@ function cfMerge() {
   if (connected()) { OUTBOX.push({ table: 'cf_items', rows: items }); if (months.length) OUTBOX.push({ table: 'cf_months', rows: months }); }
   persist();
 }
+/** v1.8：有每月還款表後，預設的房貸、理財房貸、借款利息項目改為自動帶入還款表（只做一次） */
+function cfLoanAuto() {
+  if (CFG.v18cf || !rows('loan_schedule').length) return;
+  const map = { cf_mortgage: 'loans_mortgage', cf_inv_mortgage: DB.loans.loan_credit ? 'loan:loan_credit' : '', cf_loan_int: DB.loans.loan_sen ? 'loan:loan_sen' : '' };
+  const now = new Date().toISOString(), items = [];
+  Object.entries(map).forEach(([id, auto]) => { const x = DB.cf_items[id]; if (!auto || !x || x.deleted === '1') return;
+    if (!x.auto || x.auto === 'loan_interest') { const y = { ...x, auto, updated_at: now }; if (id === 'cf_loan_int' && x.name === '借款利息') y.name = '森原樹借款利息'; DB.cf_items[id] = y; items.push(y); } });
+  if (items.length && connected()) OUTBOX.push({ table: 'cf_items', rows: items });
+  CFG.v18cf = '1'; persist();
+}
 const monthEnd = m => { const [y, mo] = m.split('-').map(Number); return dstr(new Date(y, mo, 0)); };
 function cfAutoValue(item, m, r) {
   const a = m + '-01', b = monthEnd(m);
   if (item.auto === 'passive') return r.dividends.filter(d => d.pay >= a && d.pay <= b).reduce((s, d) => s + d.twd, 0) + r.lending.filter(l => l.date >= a && l.date <= b).reduce((s, l) => s + l.twd, 0);
-  if (item.auto === 'loan_interest') return r.loans.filter(l => l.start_date && l.start_date <= b && (!l.end_date || l.end_date >= a)).reduce((s, l) => s + l.monthly, 0);
+  if (item.auto === 'loan_interest') return r.loans.reduce((s, l) => s + l.payOf(m), 0);
+  if (item.auto === 'loans_mortgage') return r.loans.filter(l => l.kind === 'mortgage').reduce((s, l) => s + l.payOf(m), 0);
+  if (String(item.auto).startsWith('loan:')) { const l = r.loans.find(x => x.id === item.auto.slice(5)); return l ? l.payOf(m) : 0; }
   return null;
 }
+const cfStart = () => (kv('params').cf_start || '').slice(0, 7);   // 現金流起始月份（例 2026-12），之前的月份不計
 function cfMonth(m, r) {
   const past = m <= curMonth();
+  if (cfStart() && m < cfStart()) return { m, inactive: true, inc: [], exp: [], income: 0, expense: 0, net: 0, invested: 0, left: 0, passive: 0, planIncome: 0, planExpense: 0, planNet: 0, missing: [] };
   const items = cfItems().map(it => {
     const ov = DB.cf_months[m + '|' + it.id], live = ov && ov.deleted !== '1';
     const auto = cfAutoValue(it, m, r);
@@ -899,15 +937,18 @@ function cfMonth(m, r) {
     const fallback = auto != null ? auto : num(it.default_amount);
     // 沒填實際：自動項目在當月以前用自動數字，其餘用全年規劃，再沒有就用預設
     const base = auto != null && past ? auto : planned ? num(ov.plan) : fallback;
-    return { ...it, value: set ? num(ov.amount) : base, base, fallback, plan: planned ? num(ov.plan) : null, adjusted: set, planned, isAuto: auto != null };
+    const planVal = planned ? num(ov.plan) : fallback;   // 原始規劃（不看實際數）
+    return { ...it, value: set ? num(ov.amount) : base, base, fallback, planVal, plan: planned ? num(ov.plan) : null, adjusted: set, planned, isAuto: auto != null };
   });
   const inc = items.filter(i => i.type === 'income'), exp = items.filter(i => i.type === 'expense');
   const income = inc.reduce((s, i) => s + i.value, 0), expense = exp.reduce((s, i) => s + i.value, 0);
   const a = m + '-01', b = monthEnd(m);
   const invested = r.trades.filter(t => t.opening !== '1' && t.date >= a && t.date <= b).reduce((s, t) => s + (t.side === 'buy' ? t.twd : -t.twd), 0)
-    + r.fundTrades.filter(t => t.date >= a && t.date <= b).reduce((s, t) => s + (t.side === 'sub' ? t.twd : -t.twd), 0);
+    + r.fundTrades.filter(t => t.opening !== '1' && t.date >= a && t.date <= b).reduce((s, t) => s + (t.side === 'sub' ? t.twd : -t.twd), 0);
   const passive = items.filter(i => i.auto === 'passive').reduce((s, i) => s + i.value, 0);
-  return { m, inc, exp, income, expense, net: income - expense, invested, left: income - expense - invested, passive };
+  const planIncome = inc.reduce((s, i) => s + i.planVal, 0), planExpense = exp.reduce((s, i) => s + i.planVal, 0);
+  const missing = past ? items.filter(i => !i.isAuto && !i.adjusted && (i.planVal || i.value)).map(i => i.name) : [];   // 已到的月份還沒填實際的手動項目
+  return { m, inc, exp, income, expense, net: income - expense, invested, left: income - expense - invested, passive, planIncome, planExpense, planNet: planIncome - planExpense, missing };
 }
 function cfRange(r, n, endM) {
   const out = []; let [y, mo] = endM.split('-').map(Number);
@@ -921,7 +962,7 @@ function emergencyFund(r) {
   const T = r.T;
   if (num(T.emergency_amount)) return { amount: num(T.emergency_amount), how: '設定金額' };
   const n = num(T.emergency_months); if (!n) return { amount: 0, how: '' };
-  const avg = cfRange(r, 12, curMonth()).reduce((s, x) => s + x.expense, 0) / 12;
+  const act = cfRange(r, 12, curMonth()).filter(x => !x.inactive); const avg = act.length ? act.reduce((s, x) => s + x.expense, 0) / act.length : 0;
   return { amount: avg * n, how: `近 12 個月平均支出 × ${n} 個月` };
 }
 
@@ -945,27 +986,36 @@ function cfChart(list) {
 function cfPlanCard(r) {
   const y = UI.cfYear || Number(today().slice(0, 4));
   const ms = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`), data = ms.map(m => cfMonth(m, r));
-  const items = data[0].inc.concat(data[0].exp);
-  const cell = (it, k) => { const x = data[k][it.type === 'income' ? 'inc' : 'exp'].find(i => i.id === it.id), m = ms[k];
+  const act = data.filter(d => !d.inactive), first = act[0] || { inc: [], exp: [] };
+  const items = first.inc.concat(first.exp);
+  const pick = (d, it) => (d[it.type === 'income' ? 'inc' : 'exp'] || []).find(i => i.id === it.id);
+  const cell = (it, k) => { if (data[k].inactive) return '<td class="pc muted">—</td>'; const x = pick(data[k], it), m = ms[k]; if (!x) return '<td class="pc"></td>';
     return `<td class="pc"><input class="inp pin" inputmode="decimal" data-cfp="${m}|${it.id}" value="${x.planned ? esc(String(x.plan)) : ''}" placeholder="${x.isAuto && m <= curMonth() ? nf(Math.round(x.base)) : x.fallback ? nf(Math.round(x.fallback)) : ''}" aria-label="${esc(it.name)} ${m} 規劃">${x.adjusted ? `<div class="act">實 ${nf(Math.round(x.value))}</div>` : ''}</td>`; };
-  const yearSum = it => data.reduce((s, d) => s + d[it.type === 'income' ? 'inc' : 'exp'].find(i => i.id === it.id).value, 0);
+  const yearSum = it => data.reduce((s, d) => s + ((pick(d, it) || {}).value || 0), 0);
   const row = it => `<tr><th class="pn">${esc(it.name)}${it.isAuto ? '<div class="act">自動</div>' : ''}</th>${ms.map((_, k) => cell(it, k)).join('')}<td class="py">${nf(Math.round(yearSum(it)))}</td></tr>`;
-  const tot = (label, f, c) => `<tr class="pt"><th class="pn">${label}</th>${data.map(d => `<td class="${c ? cls(f(d)) : ''}">${nf(Math.round(f(d)))}</td>`).join('')}<td class="py ${c ? cls(data.reduce((s, d) => s + f(d), 0)) : ''}">${nf(Math.round(data.reduce((s, d) => s + f(d), 0)))}</td></tr>`;
-  const inc = data.reduce((s, d) => s + d.income, 0), exp = data.reduce((s, d) => s + d.expense, 0);
-  const done = data.filter(d => d.m <= curMonth());
-  return `<section class="card"><h2>全年規劃<span class="sub" style="display:flex;gap:6px;align-items:center">
+  const tot = (label, f, c) => `<tr class="pt"><th class="pn">${label}</th>${data.map(d => d.inactive ? '<td class="muted">—</td>' : `<td class="${c ? cls(f(d)) : ''}">${nf(Math.round(f(d)))}</td>`).join('')}<td class="py ${c ? cls(data.reduce((s, d) => s + f(d), 0)) : ''}">${nf(Math.round(data.reduce((s, d) => s + f(d), 0)))}</td></tr>`;
+  const cm = curMonth();
+  const status = `<tr class="pt"><th class="pn">狀態</th>${data.map(d => d.inactive ? '<td class="muted">—</td>' : d.m > cm ? '<td class="muted">預估</td>' : d.missing.length ? `<td class="up" title="未填實際：${esc(d.missing.join('、'))}">未填 ${d.missing.length}</td>` : '<td class="down">實際</td>').join('')}<td></td></tr>`;
+  const done = act.filter(d => d.m <= cm), todo = act.filter(d => d.m > cm);
+  const sumN = (arr, k) => arr.reduce((s, d) => s + d[k], 0);
+  const doneNet = sumN(done, 'net'), todoNet = sumN(todo, 'net'), estNet = doneNet + todoNet, planNet = sumN(act, 'planNet');
+  const estInc = sumN(act, 'income'), estExp = sumN(act, 'expense');
+  const miss = done.filter(d => d.missing.length);
+  return `<section class="card"><h2>全年預算<span class="sub" style="display:flex;gap:6px;align-items:center">
       <button class="btn sm" data-cfy="-1" aria-label="前一年">‹</button><b style="color:var(--fg);min-width:44px;text-align:center">${y}</b><button class="btn sm" data-cfy="1" aria-label="後一年">›</button></span></h2>
-    <div class="tblwrap"><table class="plan"><thead><tr><th class="pn">項目</th>${ms.map(m => `<th class="${m === curMonth() ? 'cur' : ''}">${Number(m.slice(5))}月</th>`).join('')}<th>全年</th></tr></thead><tbody>
+    ${act.length ? `<div class="stats">
+      <div class="stat"><div class="k">累計實際淨現金流（${done.length} 個月）</div><div class="v ${cls(doneNet)}">${signed(doneNet)}</div></div>
+      <div class="stat"><div class="k">未發生預估（${todo.length} 個月）</div><div class="v ${cls(todoNet)}">${signed(todoNet)}</div></div>
+      <div class="stat"><div class="k">全年預算淨現金流</div><div class="v ${cls(estNet)}">${signed(estNet)}</div></div>
+      <div class="stat"><div class="k">對比原始規劃</div><div class="v ${cls(estNet - planNet)}">${signed(estNet - planNet)}</div></div>
+    </div>
+    <p class="hint">全年預算＝已過月份的實際數＋還沒到的月份規劃數。原始規劃 ${signed(planNet)}（全部用規劃數）；全年收入 ${money(estInc)}、固定支出 ${money(estExp)}。${miss.length ? `<br><span class="up">${miss.map(d => Number(d.m.slice(5)) + '月').join('、')} 還有項目沒填實際</span>，暫用規劃數，到「每月」補上。` : ''}</p>` : `<div class="empty">現金流從 ${esc(cfStart())} 開始，這一年沒有要計算的月份。</div>`}
+    <div class="tblwrap"><table class="plan"><thead><tr><th class="pn">項目</th>${ms.map(m => `<th class="${m === cm ? 'cur' : ''}">${Number(m.slice(5))}月</th>`).join('')}<th>全年</th></tr></thead><tbody>
+      ${status}
       ${items.filter(i => i.type === 'income').map(row).join('')}${tot('收入合計', d => d.income)}
       ${items.filter(i => i.type === 'expense').map(row).join('')}${tot('支出合計', d => d.expense)}
       ${tot('淨現金流', d => d.net, 1)}
     </tbody></table></div>
-    <div class="stats">
-      <div class="stat"><div class="k">全年收入</div><div class="v">${money(inc)}</div></div>
-      <div class="stat"><div class="k">全年固定支出</div><div class="v">${money(exp)}</div></div>
-      <div class="stat"><div class="k">全年淨現金流</div><div class="v ${cls(inc - exp)}">${signed(inc - exp)}</div></div>
-      <div class="stat"><div class="k">平均每月可投入</div><div class="v">${money((inc - exp) / 12)}</div></div>
-    </div>
     <p class="hint">格子填的是規劃金額，空白＝用每月預設（灰字）。保險年繳、年終獎金這類，填在發生的月份即可。到了當月，在「每月」填實際金額，表格會顯示「實」並改用實際數字計算${done.length ? `（${y} 年已過 ${done.length} 個月）` : ''}。</p></section>`;
 }
 async function saveCfPlan(key, value) {
@@ -976,7 +1026,7 @@ async function saveCfPlan(key, value) {
 }
 function cashflowCards(r) {
   const view = UI.cfView || 'month';
-  const tabs = `<div class="seg" style="margin-bottom:12px">${[['month','每月'],['plan','全年規劃']].map(([k, l]) => `<button data-cfv="${k}" class="${view === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  const tabs = `<div class="seg" style="margin-bottom:12px">${[['month','每月'],['plan','全年預算']].map(([k, l]) => `<button data-cfv="${k}" class="${view === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   if (view === 'plan') return tabs + cfPlanCard(r) + cfItemsCard();
   return tabs + cfMonthCards(r) + cfItemsCard();
 }
@@ -997,14 +1047,14 @@ function cfMonthCards(r) {
       <div class="stat"><div class="k">投入後剩餘</div><div class="v ${cls(c.left)}">${signed(c.left)}</div></div>
     </div>
     <p class="hint">薪資收入含獎金、加班費。輸入框填當月實際金額；空白＝用全年規劃或預設（灰字），清空即恢復。</p></section>`;
-  const list = cfRange(r, 12, curMonth());
+  const list = cfRange(r, 12, curMonth()).filter(x => !x.inactive);
   const tot = k => list.reduce((s, x) => s + x[k], 0);
   const inc12 = tot('income'), exp12 = tot('expense'), net12 = tot('net'), pas12 = tot('passive');
-  const yr = `<section class="card"><h2>近 12 個月<span class="sub">新台幣</span></h2>
+  const yr = `<section class="card"><h2>${list.length < 12 ? `近 ${list.length} 個月（${esc(cfStart())} 起）` : '近 12 個月'}<span class="sub">新台幣</span></h2>
     <div class="chart">${cfChart(list)}</div>
     <div class="chips" style="margin:8px 0 0"><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--accent)"></i>收入</span><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--warn)"></i>支出</span><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--fg)"></i>淨現金流</span></div>
     <div class="stats">
-      <div class="stat"><div class="k">平均每月淨現金流</div><div class="v ${cls(net12)}">${signed(net12 / 12)}</div></div>
+      <div class="stat"><div class="k">平均每月淨現金流</div><div class="v ${cls(net12)}">${signed(list.length ? net12 / list.length : 0)}</div></div>
       <div class="stat"><div class="k">儲蓄率（淨現金流 ÷ 收入）</div><div class="v">${inc12 ? pct(net12 / inc12) : '—'}</div></div>
       <div class="stat"><div class="k">固定支出佔收入</div><div class="v">${inc12 ? pct(exp12 / inc12) : '—'}</div></div>
       <div class="stat"><div class="k">被動收入覆蓋固定支出</div><div class="v">${exp12 ? pct(pas12 / exp12) : '—'}</div></div>
@@ -1080,25 +1130,29 @@ function dailyCard() {
   const all = rows('daily').filter(d => d.date).sort((a, b) => a.date < b.date ? -1 : 1);
   const rng = UI.dailyRange || '1y';
   const from = rng === '3m' ? addMonths(today(), -3) : rng === '1y' ? addMonths(today(), -12) : '0000';
-  const pts = all.filter(d => d.date >= from).map(d => ({ date: d.date, v: num(d.total_assets), src: d.source }));
+  const pts = all.filter(d => d.date >= from).map(d => ({ date: d.date, v: num(d.total_assets), n: !blank(d.net_assets) ? num(d.net_assets) : null, src: d.source }));
   const chips = `<div class="seg">${[['3m','3 個月'],['1y','1 年'],['all','全部']].map(([k,l]) => `<button data-drange="${k}" class="${rng === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   let body;
-  if (pts.length < 2) body = `<div class="empty">${pts.length ? `已有 1 筆（${esc(pts[0].date)}），累積兩天以上會畫出走勢。` : connected() ? '每天 08:00 自動記錄，打開 App 重新整理時也會更新當天的數字。' : '連線後每天自動記錄總資產。'}</div>`;
+  if (pts.length < 2) body = `<div class="empty">${pts.length ? `已有 1 筆（${esc(pts[0].date)}），累積兩天以上會畫出走勢。` : connected() ? '每天 14:30 自動記錄當天收盤後的總資產與淨資產。' : '連線後每天自動記錄總資產。'}</div>`;
   else {
-    const W = Math.max(380, Math.min(760, pts.length * 4)), H = 200, L = 52, Rr = 10, Tp = 14, B = 26;
-    const lo = Math.min(...pts.map(p => p.v)), hi = Math.max(...pts.map(p => p.v)), pad = (hi - lo) * 0.08 || hi * 0.02 || 1;
+    const W = Math.max(380, Math.min(760, pts.length * 4)), H = 210, L = 56, Rr = 10, Tp = 14, B = 26;
+    const vals = pts.flatMap(p => p.n == null ? [p.v] : [p.v, p.n]);
+    const lo = Math.min(...vals), hi = Math.max(...vals), pad = (hi - lo) * 0.08 || hi * 0.02 || 1;
     const vmin = lo - pad, vmax = hi + pad;
     const x = i => L + (W - L - Rr) * i / (pts.length - 1), y = v => Tp + (vmax - v) / (vmax - vmin) * (H - Tp - B);
     let g = niceTicks(vmin, vmax).filter(t => t >= vmin && t <= vmax).map(t => `<line x1="${L}" x2="${W-Rr}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/><text x="${L-6}" y="${y(t)+4}" text-anchor="end" font-size="11" fill="var(--muted)">${shortNum(t)}</text>`).join('');
     pts.forEach((p, i) => { if (i && p.date.slice(0,7) !== pts[i-1].date.slice(0,7) && x(i) - L > 40 && W - Rr - x(i) > 40) g += `<text x="${x(i)}" y="${H-8}" text-anchor="middle" font-size="11" fill="var(--muted)">${Number(p.date.slice(5,7))}月</text>`; });
-    const path = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
+    const line = key => { let d = '', pen = false; pts.forEach((p, i) => { const v = p[key]; if (v == null) { pen = false; return; } d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`; pen = true; }); return d; };
     const last = pts[pts.length - 1];
-    g += `<path d="${path} L${x(pts.length-1)} ${H-B} L${L} ${H-B} Z" fill="var(--accent)" opacity=".08"/><path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>`;
-    g += `<circle cx="${x(pts.length-1)}" cy="${y(last.v)}" r="4" fill="var(--accent)"/>`;
+    g += `<path d="${line('v')}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>`;
+    g += `<path d="${line('n')}" fill="none" stroke="var(--warn)" stroke-width="2" stroke-linejoin="round"/>`;
+    g += `<circle cx="${x(pts.length-1)}" cy="${y(last.v)}" r="4" fill="var(--accent)"/>` + (last.n != null ? `<circle cx="${x(pts.length-1)}" cy="${y(last.n)}" r="4" fill="var(--warn)"/>` : '');
+    pts.forEach((p, i) => { g += `<rect x="${(x(i) - (W - L - Rr) / (pts.length - 1) / 2).toFixed(1)}" y="${Tp}" width="${((W - L - Rr) / (pts.length - 1)).toFixed(1)}" height="${H - Tp - B}" fill="transparent"><title>${p.date}　總資產 ${money(p.v)}${p.n != null ? '　淨資產 ' + money(p.n) : ''}</title></rect>`; });
     g += `<text x="${L}" y="${H-8}" font-size="11" fill="var(--muted)">${pts[0].date.slice(5).replace('-','/')}</text><text x="${W-Rr}" y="${H-8}" text-anchor="end" font-size="11" fill="var(--muted)">${last.date.slice(5).replace('-','/')}</text>`;
-    const ch = last.v - pts[0].v;
-    body = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="每日總資產走勢">${g}</svg></div>
-      <p class="hint">最新 ${esc(last.date)}：<b>${money(last.v)}</b>，區間變化 <span class="${cls(ch)}">${signed(ch)}（${spct(pts[0].v ? ch / pts[0].v : 0)}）</span>。共 ${pts.length} 筆；含入金與投入，不等於投資報酬。</p>`;
+    const ch = last.v - pts[0].v, firstN = pts.find(p => p.n != null), chN = firstN && last.n != null ? last.n - firstN.n : null;
+    body = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="每日總資產與淨資產走勢">${g}</svg></div>
+      <div class="chips" style="margin:6px 0 0"><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--accent)"></i>總資產</span><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--warn)"></i>淨資產（扣投資用借款）</span></div>
+      <p class="hint">最新 ${esc(last.date)}：總資產 <b>${money(last.v)}</b>${last.n != null ? `，淨資產 <b>${money(last.n)}</b>` : ''}。區間變化：總資產 <span class="${cls(ch)}">${signed(ch)}（${spct(pts[0].v ? ch / pts[0].v : 0)}）</span>${chN != null ? `，淨資產 <span class="${cls(chN)}">${signed(chN)}</span>` : ''}。共 ${pts.length} 筆，每天 14:30 記一次；含入金與投入，不等於投資報酬。</p>`;
   }
   return `<section class="card"><h2>每日總資產<span class="sub">${chips}</span></h2>${body}</section>`;
 }
@@ -1209,7 +1263,7 @@ async function ensureSnapshots() {
 
 function incomeByYear(r) {
   const Y = {};
-  const get = y => Y[y] || (Y[y] = { year: y, tw: 0, us: 0, fund: 0, lend: 0, ded: 0, items: {} });
+  const get = y => Y[y] || (Y[y] = { year: y, tw: 0, us: 0, fund: 0, lend: 0, comp: 0, ded: 0, items: {} });
   const item = (y, key, name, type, amt) => { const it = get(y).items[key] || (get(y).items[key] = { name, type, amt: 0, n: 0 }); it.amt += amt; it.n++; };
   r.dividends.forEach(d => {
     if (!d.pay) return; const y = Number(d.pay.slice(0,4)), g = get(y);
@@ -1218,14 +1272,14 @@ function incomeByYear(r) {
     const name = d.kind === 'fund' ? fundName(d.fund_id) : symName(d.market, d.symbol);
     item(y, cat + '|' + (d.fund_id || d.symbol), name, { tw:'台股股利', us:'美股及海外股利', fund:'基金配息' }[cat], d.twd);
   });
-  r.lending.forEach(l => { if (!l.date) return; const y = Number(l.date.slice(0,4)); get(y).lend += l.twd; get(y).ded += num(l.fee) + num(l.tax);
-    item(y, 'lend|' + l.symbol, symName('TW', l.symbol), '借券', l.twd); });
+  r.lending.forEach(l => { if (!l.date) return; const y = Number(l.date.slice(0,4)), cat = l.kind === 'comp' ? 'comp' : 'lend'; get(y)[cat] += l.twd; get(y).ded += num(l.fee) + num(l.tax);
+    item(y, cat + '|' + l.symbol, symName('TW', l.symbol), cat === 'comp' ? '權益補償' : '借券', l.twd); });
   const list = Object.values(Y).sort((a, b) => a.year - b.year);
-  list.forEach((g, i) => { g.total = g.tw + g.us + g.fund + g.lend; const p = list[i-1]; g.prev = p ? p.total : null; g.yoy = p && p.total ? g.total / p.total - 1 : null; });
+  list.forEach((g, i) => { g.total = g.tw + g.us + g.fund + g.lend + g.comp; const p = list[i-1]; g.prev = p ? p.total : null; g.yoy = p && p.total ? g.total / p.total - 1 : null; });
   return list;
 }
 
-const INC_CATS = [['tw','台股股利','var(--accent)'],['us','美股及海外股利','var(--warn)'],['fund','基金配息','var(--down)'],['lend','借券','var(--muted)']];
+const INC_CATS = [['tw','台股股利','var(--accent)'],['us','美股及海外股利','var(--warn)'],['fund','基金配息','var(--down)'],['lend','借券','var(--muted)'],['comp','權益補償','var(--fg)']];
 
 function incomeChart(list) {
   const W = Math.max(380, list.length * 90), H = 210, L = 48, Rr = 8, Tp = 18, B = 28;
@@ -1275,7 +1329,7 @@ function pageYear() {
   </tbody></table></div>`;
   const detail = sel ? `<div class="chips" style="margin-top:14px">${list.map(g => `<button class="chip ${g.year === incSel ? 'on' : ''}" data-incyear="${g.year}">${g.year}</button>`).join('')}</div>
     <div class="rows">${Object.values(sel.items).sort((a,b) => b.amt - a.amt).map(it => `<div class="row"><div class="main"><div class="t">${esc(it.name)}</div><div class="s">${it.type} · ${it.n} 次</div></div><div class="r"><div class="t">${money(it.amt)}</div><div class="s">${pct(it.amt / sel.total, 1)}</div></div></div>`).join('')}</div>` : '';
-  const incomeCard = `<section class="card"><h2>現金收入（股利＋借券）<span class="sub">實領金額，依入帳日歸年度，新台幣</span></h2>
+  const incomeCard = `<section class="card"><h2>現金收入（股利＋借券＋權益補償）<span class="sub">實領金額，依入帳日歸年度，新台幣</span></h2>
     ${list.length ? `<div class="chart">${incomeChart(list)}</div>${legend}${incTable}${detail}` : '<div class="empty">還沒有配息或借券紀錄。到「紀錄」新增後，這裡會自動統計。</div>'}</section>`;
 
   // 年底資產存檔
@@ -1338,7 +1392,7 @@ function recItems() {
   r.trades.forEach(t => out.push({ table:'trades', id:t.id, date:t.date, title:`${t.opening === '1' ? '期初庫存' : t.side === 'buy' ? '買進' : '賣出'} ${symName(t.market, t.symbol)}`, sub:`${t.symbol} · ${nf(t.qty)} 股 @ ${nf(t.price, 2)} · ${acctName(t.account_id)}`, amt: (t.side === 'buy' ? -1 : 1) * t.total, cur:t.cur }));
   r.fundTrades.forEach(t => out.push({ table:'fund_trades', id:t.id, date:t.date, title:`${t.side === 'sub' ? '申購' : '贖回'} ${fundName(t.fund_id)}`, sub:`${nf(t.units, 4)} 單位 @ ${nf(t.nav, 4)} · ${acctName(t.account_id)}`, amt:(t.side === 'sub' ? -1 : 1) * t.total, cur:t.cur }));
   r.dividends.forEach(d => out.push({ table:'dividends', id:d.id, date:d.pay, title:`配息 ${d.kind === 'fund' ? fundName(d.fund_id) : symName(d.market, d.symbol)}`, sub:`除息 ${d.ex_date} · ${nf(d.qty, d.kind === 'fund' ? 4 : 0)} ${d.kind === 'fund' ? '單位' : '股'} · 每${d.kind === 'fund' ? '單位' : '股'} ${nf(d.perShare, 4)} · ${acctName(d.account_id)}`, amt:d.net, cur:d.cur }));
-  r.lending.forEach(l => out.push({ table:'lending', id:l.id, date:l.date, title:`借券 ${symName('TW', l.symbol)}`, sub:`${l.symbol} · ${nf(num(l.qty))} 股 · ${acctName(l.account_id)}`, amt:l.net, cur:'TWD' }));
+  r.lending.forEach(l => out.push({ table:'lending', id:l.id, date:l.date, title:`${l.kind === 'comp' ? '權益補償' : '借券'} ${symName('TW', l.symbol)}`, sub:`${l.symbol} · ${nf(num(l.qty))} 股 · ${acctName(l.account_id)}`, amt:l.net, cur:'TWD' }));
   r.flows.forEach(c => {
     const t = c.type === 'deposit' ? '入金' : c.type === 'withdraw' ? '出金' : '轉帳／換匯';
     const sub = c.type === 'deposit' ? `→ ${acctName(c.to_account_id)}${c.source === '借款' ? ' · 借款' : ''}` : c.type === 'withdraw' ? `${acctName(c.from_account_id)} →` : `${acctName(c.from_account_id)} → ${acctName(c.to_account_id)}`;
@@ -1369,8 +1423,8 @@ function pageCash() {
       <div class="r"><div class="t ${a.bal < 0 ? 'up' : ''}">${money(a.bal, a.currency)}</div><button class="btn sm" data-adjust="${a.id}" style="margin-top:4px">餘額校正</button></div></div>`).join('') || '<div class="empty">尚未設定帳戶。</div>'}
     <div class="row total"><div class="main">合計（新台幣）</div><div class="r">${money(r.cashTWD)}</div></div></div>
     <p class="hint">餘額＝入金－出金±轉帳－買進＋賣出＋配息＋借券－基金申購＋贖回。與券商對帳單不同時用「餘額校正」補一筆差額。</p></section>`;
-  const loans = `<section class="card"><h2>借款<span class="sub"><button class="btn sm" data-new="loans">＋ 新增借款</button></span></h2><div class="rows">${r.loans.map(l => `<div class="row tap" data-edit="loans:${l.id}"><div class="main"><div class="t">${esc(l.name)}</div><div class="s">年利率 ${nf(l.rate*100, 2)}% · 月付息 ${money(l.monthly)} · 已繳 ${l.monthsPaid} 期 · 已投入 ${money(l.invested)}</div></div><div class="r"><div class="t">${money(l.principal)}</div><div class="s">未投入 ${money(l.uninvested)}</div></div></div>`).join('') || '<div class="empty">沒有借款。</div>'}</div>
-    <p class="hint">已投入金額空白時，取「資金異動」中來源為借款的入金合計。</p></section>`;
+  const loans = `<section class="card"><h2>貸款<span class="sub"><button class="btn sm" data-new="loans">＋ 新增貸款</button></span></h2><div class="rows">${r.loans.map(l => `<div class="row tap" data-edit="loans:${l.id}"><div class="main"><div class="t">${esc(l.name)} <span class="pill ${l.kind === 'mortgage' ? '' : 'acc'}">${l.kind === 'mortgage' ? '房貸' : '投資用'}</span></div><div class="s">本月還款 ${money(l.monthly)}${l.monthlyInt != null && l.monthlyInt !== l.monthly ? `（利息 ${money(l.monthlyInt)}）` : ''} · ${l.hasSched ? '依還款表' : `年利率 ${nf(l.rate*100, 2)}%`} · 已繳 ${l.monthsPaid} 期${l.impliedRate && l.kind !== 'mortgage' ? ` · 約年利率 ${nf(l.impliedRate*100, 2)}%` : ''}</div></div><div class="r"><div class="t">${l.principal ? money(l.principal) : '—'}</div><div class="s">${l.kind === 'mortgage' ? '淨資產不扣' : '淨資產扣除'}</div></div></div>`).join('') || '<div class="empty">沒有貸款。</div>'}</div>
+    <p class="hint">每月還款與利息來自「每月還款表」（loan_schedule 分頁）。投資用借款的本金會從淨資產扣除；房貸不扣，因為房子不計入資產。</p></section>`;
   return cf + accts + loans + `<section class="card"><h2>資金異動</h2><div class="chips" style="margin:0"><button class="btn sm" data-new="cash_flows">＋ 入金／出金／換匯</button></div></section>`;
 }
 
@@ -1395,7 +1449,7 @@ function pageSet() {
   const params = `<section class="card"><h2>計算參數</h2><div class="form">
       ${pf('tax_stock','股票證交稅')}${pf('tax_etf','ETF 證交稅')}${pf('tax_bond_etf','債券 ETF 證交稅')}${pf('nhi_rate','二代健保費率')}
       ${pf('nhi_min','二代健保單次門檻')}${pf('us_wht','美股預扣稅率')}${pf('remit_fee','台股配息匯費')}${pf('fx_fallback','備用匯率')}
-      ${pf('snapshot_start_year','年底存檔起始年度')}
+      ${pf('snapshot_start_year','年底存檔起始年度')}${pf('cf_start','現金流起始月份（例 2026-12）')}
     </div><div class="actions"><button class="btn pri" data-act="saveParams">儲存參數</button></div></section>`;
   const syms = `<section class="card"><h2>代號覆寫<span class="sub"><button class="btn sm" data-new="symbols">＋ 新增</button></span></h2><div class="rows">${rows('symbols').map(s => `<div class="row tap" data-edit="symbols:${s.id}"><div class="main"><div class="t">${esc(s.symbol)} <span class="muted" style="font-weight:400">${s.market === 'TW' ? '台股' : '美股'}</span></div><div class="s">${[s.name && '名稱 ' + s.name, s.asset_class && '類別 ' + s.asset_class, s.tax_type && '稅別 ' + s.tax_type, s.quote_symbol && '報價 ' + s.quote_symbol, !blank(s.manual_price) && '手動價 ' + s.manual_price].filter(Boolean).map(esc).join(' · ')}</div></div></div>`).join('') || '<div class="empty">沒有覆寫，全部自動判斷。</div>'}</div></section>`;
   const data = `<section class="card"><h2>資料</h2><div class="chips" style="margin:0"><button class="btn sm" data-act="export">匯出 JSON</button><button class="btn sm danger" data-act="clearLocal">清除本機資料</button></div>
@@ -1472,12 +1526,13 @@ function schema(table) {
       if (f.mode !== 'per' && f.amount && d.qty) html += `<br>換算每${unit}約 ${nf(d.perShare, 4)} 元`;
       return html;
     } },
-    lending: { title:'借券收入', fields:[
+    lending: { title:'借券收入／權益補償', fields:[
+      { k:'kind', l:'種類', type:'seg', opts: () => [['','借券收入'],['comp','權益補償']], def:'', full:1 },
       { k:'date', l:'入帳日', type:'date', req:1, def: today },
       { k:'account_id', l:'帳戶', type:'select', opts: acctOpts, req:1 },
       { k:'symbol', l:'代號', type:'text', upper:1, req:1 },
       { k:'qty', l:'出借股數', type:'num' },
-      { k:'gross', l:'借券收入', type:'num', req:1 },
+      { k:'gross', l: f => f.kind === 'comp' ? '權益補償金額' : '借券收入', type:'num', req:1 },
       { k:'fee', l:'手續費', type:'num' },
       { k:'tax', l:'代扣稅／二代健保', type:'num' },
       { k:'note', l:'備註', type:'text', full:1 },
@@ -1497,9 +1552,10 @@ function schema(table) {
     ] },
     loans: { title:'借款', fields:[
       { k:'name', l:'名稱', type:'text', req:1, full:1, ph:'理財型房貸' },
-      { k:'principal', l:'借款金額', type:'num', req:1 },
-      { k:'rate', l:'年利率（%）', type:'num', req:1, ph:'2.55' },
-      { k:'start_date', l:'撥款日', type:'date', req:1 },
+      { k:'kind', l:'類別', type:'seg', opts: () => [['invest','投資用（淨資產扣除）'],['mortgage','房貸（不扣）']], def:'invest', full:1 },
+      { k:'principal', l:'本金餘額／已動用金額', type:'num', req:1, show: f => f.kind !== 'mortgage' },
+      { k:'rate', l:'年利率（%，有還款表可空白）', type:'num', ph:'2.55' },
+      { k:'start_date', l:'撥款日', type:'date' },
       { k:'end_date', l:'到期日', type:'date' },
       { k:'invested_amount', l:'已投入金額（空白自動）', type:'num' },
       { k:'interest_paid_override', l:'已付利息（空白估算）', type:'num' },
@@ -1524,7 +1580,7 @@ function schema(table) {
     cf_items: { title:'收支項目', fields:[
       { k:'name', l:'名稱', type:'text', req:1, full:1, ph:'例：房租收入、管理費' },
       { k:'type', l:'類型', type:'seg', opts: () => [['income','收入'],['expense','固定支出']], def:'income' },
-      { k:'auto', l:'金額來源', type:'select', opts: () => [['','手動（用預設金額）'],['passive','自動：配息＋借券'],['loan_interest','自動：借款利息']] },
+      { k:'auto', l:'金額來源', type:'select', opts: () => [['','手動（用預設金額）'],['passive', CF_AUTO.passive],['loans_mortgage', CF_AUTO.loans_mortgage],...rows('loans').map(l => ['loan:' + l.id, CF_AUTO['loan:' + l.id]]),['loan_interest', CF_AUTO.loan_interest]] },
       { k:'default_amount', l:'每月預設金額', type:'num', show: f => !f.auto },
       { k:'sort', l:'排序', type:'num', ph:'數字小的在前' },
       { k:'active', l:'狀態', type:'seg', opts: () => [['','使用中'],['0','停用']], def:'' },
@@ -1632,7 +1688,7 @@ async function api(action, payload) {
 let flushing = null;
 let BACKEND_OLD = false;
 const MISSING = new Set();   // 後端還不認得的資料表：資料先留在待送佇列，後端更新後自動補送
-const TABLE_LABEL = { daily: '每日總資產', cf_items: '收支項目', cf_months: '每月現金流' };
+const TABLE_LABEL = { daily: '每日總資產', cf_items: '收支項目', cf_months: '每月現金流', loan_schedule: '每月還款表' };
 function flushOutbox() {
   if (flushing) return flushing;
   flushing = (async () => {
@@ -1701,11 +1757,11 @@ async function refreshPublic() {
   CFG.lastQuote = j.updatedAt; persist(); render();
   return j;
 }
-async function saveDaily() {
-  if (MISSING.has('daily')) return;
-  const t = today();
-  await saveRows('daily', [{ id: 'day-' + t, date: t, total_assets: String(Math.round(R.totalAssets)), mv: String(Math.round(R.mvTWD)),
-    cash: String(Math.round(R.cashTWD)), fx: String(round2(R.fxNow * 1000) / 1000), source: 'app' }]);
+/** v1.8：每日總資產改由後端每天 14:30 記錄、App 不再覆蓋；App 只把目前帳戶現金合計交給後端（快照要用） */
+async function saveAppCash() {
+  const v = String(Math.round(R.cashTWD)), prev = rows('params').find(x => x.key === 'app_cash');
+  if (prev && prev.value === v) return;
+  await saveRows('params', [{ ...(prev || { id: 'params_app_cash', key: 'app_cash' }), value: v }]);
 }
 async function doRefresh() {
   if (refreshing) return; refreshing = true; $('#refreshBtn').classList.add('spin');
@@ -1717,7 +1773,7 @@ async function doRefresh() {
     await syncAll(); render();
     await ensureSnapshots();
     const d = await refreshQuotes(heldSymbols(), false, R.fundHoldings.filter(f => f.nav_code && f.units > 0).map(f => ({ id: f.id, code: f.nav_code })));
-    await saveDaily();
+    await saveAppCash();
     if (BACKEND_OLD) { toast('股價已更新。' + oldBackendMsg(), 9000); return; }
     toast(d.failed && d.failed.length ? `已更新，${d.failed.length} 檔沒有報價：${d.failed.join('、')}` : '股價已更新', d.failed && d.failed.length ? 4500 : 2000);
   } catch (e) { toast('更新失敗：' + e.message, 4000); }
