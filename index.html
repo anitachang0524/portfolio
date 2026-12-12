@@ -376,6 +376,10 @@ function compute() {
       perShare: !blank(d.per_share) ? num(d.per_share) : (qty ? gross / qty : 0) };
   });
   const lending = rows('lending').map(l => { const net = num(l.gross) - num(l.fee) - num(l.tax); return { ...l, symbol: String(l.symbol).toUpperCase(), net, twd: net }; });
+  // 報酬計算只算期初庫存日之後的股票股利、借券（之前的收入屬於期初以前的持有期間；年度收入統計仍全部列入）
+  const openDate = trades.filter(t => t.opening === '1').reduce((m, t) => !m || t.date < m ? t.date : m, '');
+  const perf = x => !openDate || x.kind === 'fund' || (x.pay || x.date || '') >= openDate;
+  const divP = dividends.filter(perf), lendP = lending.filter(perf);
 
   // 持股
   function buildHoldings(acctId) {
@@ -393,8 +397,8 @@ function compute() {
       const mv = price !== null ? qty * price : cost;
       const unreal = price !== null ? mv - cost : 0;
       const realized = h.sellNet - h.sellQty * avg;
-      const div = dividends.filter(d => d.kind !== 'fund' && d.market === h.market && d.symbol === h.symbol && (!acctId || d.account_id === acctId)).reduce((s,d) => s + d.net, 0);
-      const lend = h.market === 'TW' ? lending.filter(l => l.symbol === h.symbol && (!acctId || l.account_id === acctId)).reduce((s,l) => s + l.net, 0) : 0;
+      const div = divP.filter(d => d.kind !== 'fund' && d.market === h.market && d.symbol === h.symbol && (!acctId || d.account_id === acctId)).reduce((s,d) => s + d.net, 0);
+      const lend = h.market === 'TW' ? lendP.filter(l => l.symbol === h.symbol && (!acctId || l.account_id === acctId)).reduce((s,l) => s + l.net, 0) : 0;
       const fx = fxOf(cur);
       return { ...h, cur, avg, qty, cost, price, priced: price !== null, manual: q && q.manual, mv, unreal, realized, div, lend,
         totalPL: unreal + realized + div + lend, ret: cost ? unreal / cost : 0, retAll: h.buyCost ? (unreal + realized + div + lend) / h.buyCost : 0,
@@ -427,7 +431,7 @@ function compute() {
     let v = amount; if (ac !== cur) v = convert(amount, cur === 'TWD' ? 1 : fx, rateOf(ac));
     bal[id] = (bal[id] || 0) + v;
   };
-  trades.forEach(t => add(t.account_id, t.side === 'buy' ? -t.total : t.total, t.cur, t.fx));
+  trades.filter(t => t.opening !== '1').forEach(t => add(t.account_id, t.side === 'buy' ? -t.total : t.total, t.cur, t.fx));   // 期初庫存不動用現金
   fundTrades.forEach(t => add(t.account_id, t.side === 'sub' ? -t.total : t.total, t.cur, t.fx));
   dividends.forEach(d => add(d.account_id, d.net, d.cur, d.fx));
   lending.forEach(l => add(l.account_id, l.net, 'TWD', 1));
@@ -452,10 +456,10 @@ function compute() {
   // 損益分類（目前匯率）
   const byMkt = m => holdings.filter(h => h.market === m);
   const sum = (arr, k) => arr.reduce((s,x) => s + x[k], 0);
-  const divTWD = k => dividends.filter(k).reduce((s,d) => s + d.twd, 0);
+  const divTWD = k => divP.filter(k).reduce((s,d) => s + d.twd, 0);
   const pl = [
     { name:'台股', cost: sum(byMkt('TW'),'costTWD'), mv: sum(byMkt('TW'),'mvTWD'), unreal: sum(byMkt('TW'),'unrealTWD'), realized: sum(byMkt('TW'),'realizedTWD'),
-      div: divTWD(d => d.kind !== 'fund' && d.market === 'TW'), lend: lending.reduce((s,l) => s + l.twd, 0) },
+      div: divTWD(d => d.kind !== 'fund' && d.market === 'TW'), lend: lendP.reduce((s,l) => s + l.twd, 0) },
     { name:'美股', cost: sum(byMkt('US'),'costTWD'), mv: sum(byMkt('US'),'mvTWD'), unreal: sum(byMkt('US'),'unrealTWD'), realized: sum(byMkt('US'),'realizedTWD'),
       div: divTWD(d => d.kind !== 'fund' && d.market === 'US'), lend: 0 },
     ...(byMkt('INTL').length || dividends.some(d => d.kind !== 'fund' && d.market === 'INTL') ? [{ name:'其他市場', cost: sum(byMkt('INTL'),'costTWD'), mv: sum(byMkt('INTL'),'mvTWD'),
@@ -470,7 +474,7 @@ function compute() {
   // 累計投入（成交匯率）
   const buyTWD = trades.filter(t => t.side === 'buy').reduce((s,t) => s + t.twd, 0) + fundTrades.filter(t => t.side === 'sub').reduce((s,t) => s + t.twd, 0);
   const sellTWD = trades.filter(t => t.side === 'sell').reduce((s,t) => s + t.twd, 0) + fundTrades.filter(t => t.side === 'red').reduce((s,t) => s + t.twd, 0);
-  const incomeTWD = dividends.reduce((s,d) => s + d.twd, 0) + lending.reduce((s,l) => s + l.twd, 0);
+  const incomeTWD = divP.reduce((s,d) => s + d.twd, 0) + lendP.reduce((s,l) => s + l.twd, 0);
   const mvTWD = plSum.mv;
   const cumPL = mvTWD + sellTWD + incomeTWD - buyTWD;
   const cumRet = buyTWD ? cumPL / buyTWD : 0;
@@ -479,8 +483,8 @@ function compute() {
     const fl = [];
     trades.filter(tf).forEach(t => fl.push({ d: t.date, v: t.side === 'buy' ? -t.twd : t.twd }));
     fundTrades.filter(ff).forEach(t => fl.push({ d: t.date, v: t.side === 'sub' ? -t.twd : t.twd }));
-    dividends.filter(df).filter(d => d.pay && d.pay <= td).forEach(d => fl.push({ d: d.pay, v: d.twd }));
-    lending.filter(lf).filter(l => l.date <= td).forEach(l => fl.push({ d: l.date, v: l.twd }));
+    divP.filter(df).filter(d => d.pay && d.pay <= td).forEach(d => fl.push({ d: d.pay, v: d.twd }));
+    lendP.filter(lf).filter(l => l.date <= td).forEach(l => fl.push({ d: l.date, v: l.twd }));
     if (mv) fl.push({ d: td, v: mv });
     return fl;
   };
@@ -518,7 +522,7 @@ function compute() {
 
   // 今年投入
   const monthsNet = Array(12).fill(0);
-  trades.filter(t => t.date && t.date.startsWith(year)).forEach(t => monthsNet[Number(t.date.slice(5,7)) - 1] += t.side === 'buy' ? t.twd : -t.twd);
+  trades.filter(t => t.opening !== '1' && t.date && t.date.startsWith(year)).forEach(t => monthsNet[Number(t.date.slice(5,7)) - 1] += t.side === 'buy' ? t.twd : -t.twd);
   fundTrades.filter(t => t.date && t.date.startsWith(year)).forEach(t => monthsNet[Number(t.date.slice(5,7)) - 1] += t.side === 'sub' ? t.twd : -t.twd);
   const ytd = monthsNet.reduce((s,v) => s + v, 0);
   const target = num(T.monthly_invest);
@@ -598,6 +602,9 @@ function pageHome() {
   const r = R;
   const tpAlert = tickerPlan(r, 0).items.filter(i => i.flag);
   const catAlert = r.alloc.flatMap(g => g.items.filter(i => i.flag).map(i => `${i.label} ${spct(i.dev)}`));
+  const openD = rows('trades').filter(t => t.opening === '1').reduce((m, t) => !m || t.date < m ? t.date : m, '');
+  const dup = openD ? rows('trades').filter(t => t.opening !== '1' && t.date < openD).length : 0;
+  const dupBox = dup ? `<div class="banner" style="background:var(--up-soft)"><b class="up">持股可能重複</b><span>期初庫存（${openD}）之前還有 ${dup} 筆股票交易沒有刪除，持股會被算兩次。請在 Apps Script 執行 startFromOpening，再回來按更新。</span></div>` : '';
   const alertBox = (catAlert.length || tpAlert.length) ? `<div class="banner" style="background:var(--up-soft)"><b class="up">配置偏離</b><span>超過 ±${nf(r.band * 100)}%：${[...catAlert, ...tpAlert.slice(0, 4).map(i => `${esc(i.symbol || i.name)} ${spct(i.dev)}`)].join('、')}${tpAlert.length > 4 ? ` 等 ${tpAlert.length} 檔` : ''}。建議金額見下方「資產配置」與「逐檔目標」。</span></div>` : '';
   const hero = `<section class="card hero">
     <div class="lbl">淨資產（新台幣）</div>
@@ -671,7 +678,7 @@ function pageHome() {
     </div>
     <p class="hint">借款部位以組合累計投報率估算；覆蓋倍數＝近 12 個月配息與借券 ÷ 年利息，≥ 1 代表現金流足以付息。</p></section>` : '';
 
-  return alertBox + hero + `<div class="grid2">${cashCard}${allocCard}</div>` + tickerCard(r) + investCard + plCard + loanCard;
+  return dupBox + alertBox + hero + `<div class="grid2">${cashCard}${allocCard}</div>` + tickerCard(r) + investCard + plCard + loanCard;
 }
 
 function investChart(iv) {
@@ -897,7 +904,7 @@ function cfMonth(m, r) {
   const inc = items.filter(i => i.type === 'income'), exp = items.filter(i => i.type === 'expense');
   const income = inc.reduce((s, i) => s + i.value, 0), expense = exp.reduce((s, i) => s + i.value, 0);
   const a = m + '-01', b = monthEnd(m);
-  const invested = r.trades.filter(t => t.date >= a && t.date <= b).reduce((s, t) => s + (t.side === 'buy' ? t.twd : -t.twd), 0)
+  const invested = r.trades.filter(t => t.opening !== '1' && t.date >= a && t.date <= b).reduce((s, t) => s + (t.side === 'buy' ? t.twd : -t.twd), 0)
     + r.fundTrades.filter(t => t.date >= a && t.date <= b).reduce((s, t) => s + (t.side === 'sub' ? t.twd : -t.twd), 0);
   const passive = items.filter(i => i.auto === 'passive').reduce((s, i) => s + i.value, 0);
   return { m, inc, exp, income, expense, net: income - expense, invested, left: income - expense - invested, passive };
@@ -1133,7 +1140,7 @@ function computeAsOf(r, end, prices, rf) {
   const bal = {};
   const add = (id, amt, cur, tfx) => { const a = DB.accounts[id]; if (!a || a.deleted === '1') return; let v = amt;
     const ac = a.currency || 'TWD'; if (ac !== cur) v = convert(amt, cur === 'TWD' ? 1 : tfx, rf(ac)); bal[id] = (bal[id] || 0) + v; };
-  r.trades.filter(t => t.date <= end).forEach(t => add(t.account_id, t.side === 'buy' ? -t.total : t.total, t.cur, t.fx));
+  r.trades.filter(t => t.opening !== '1' && t.date <= end).forEach(t => add(t.account_id, t.side === 'buy' ? -t.total : t.total, t.cur, t.fx));
   r.fundTrades.filter(t => t.date <= end).forEach(t => add(t.account_id, t.side === 'sub' ? -t.total : t.total, t.cur, t.fx));
   r.dividends.filter(d => d.pay <= end).forEach(d => add(d.account_id, d.net, d.cur, d.fx));
   r.lending.filter(l => l.date <= end).forEach(l => add(l.account_id, l.net, 'TWD', 1));
@@ -1146,7 +1153,7 @@ function computeAsOf(r, end, prices, rf) {
   // 借款
   const loan = r.loans.filter(l => l.start_date && l.start_date <= end && (!l.end_date || l.end_date > end)).reduce((s, l) => s + l.principal, 0);
   // 淨投入（成交匯率）
-  const inv = (from) => r.trades.filter(t => t.date >= from && t.date <= end).reduce((s, t) => s + (t.side === 'buy' ? t.twd : -t.twd), 0)
+  const inv = (from) => r.trades.filter(t => t.opening !== '1' && t.date >= from && t.date <= end).reduce((s, t) => s + (t.side === 'buy' ? t.twd : -t.twd), 0)
     + r.fundTrades.filter(t => t.date >= from && t.date <= end).reduce((s, t) => s + (t.side === 'sub' ? t.twd : -t.twd), 0);
   const income = r.dividends.filter(d => d.pay >= yStart && d.pay <= end).reduce((s, d) => s + d.twd, 0)
     + r.lending.filter(l => l.date >= yStart && l.date <= end).reduce((s, l) => s + l.twd, 0);
@@ -1328,7 +1335,7 @@ function pageHold() {
 const REC_TYPES = [['trades','股票買賣'],['fund_trades','基金申贖'],['dividends','配息'],['lending','借券'],['cash_flows','資金異動']];
 function recItems() {
   const r = R, out = [];
-  r.trades.forEach(t => out.push({ table:'trades', id:t.id, date:t.date, title:`${t.side === 'buy' ? '買進' : '賣出'} ${symName(t.market, t.symbol)}`, sub:`${t.symbol} · ${nf(t.qty)} 股 @ ${nf(t.price, 2)} · ${acctName(t.account_id)}`, amt: (t.side === 'buy' ? -1 : 1) * t.total, cur:t.cur }));
+  r.trades.forEach(t => out.push({ table:'trades', id:t.id, date:t.date, title:`${t.opening === '1' ? '期初庫存' : t.side === 'buy' ? '買進' : '賣出'} ${symName(t.market, t.symbol)}`, sub:`${t.symbol} · ${nf(t.qty)} 股 @ ${nf(t.price, 2)} · ${acctName(t.account_id)}`, amt: (t.side === 'buy' ? -1 : 1) * t.total, cur:t.cur }));
   r.fundTrades.forEach(t => out.push({ table:'fund_trades', id:t.id, date:t.date, title:`${t.side === 'sub' ? '申購' : '贖回'} ${fundName(t.fund_id)}`, sub:`${nf(t.units, 4)} 單位 @ ${nf(t.nav, 4)} · ${acctName(t.account_id)}`, amt:(t.side === 'sub' ? -1 : 1) * t.total, cur:t.cur }));
   r.dividends.forEach(d => out.push({ table:'dividends', id:d.id, date:d.pay, title:`配息 ${d.kind === 'fund' ? fundName(d.fund_id) : symName(d.market, d.symbol)}`, sub:`除息 ${d.ex_date} · ${nf(d.qty, d.kind === 'fund' ? 4 : 0)} ${d.kind === 'fund' ? '單位' : '股'} · 每${d.kind === 'fund' ? '單位' : '股'} ${nf(d.perShare, 4)} · ${acctName(d.account_id)}`, amt:d.net, cur:d.cur }));
   r.lending.forEach(l => out.push({ table:'lending', id:l.id, date:l.date, title:`借券 ${symName('TW', l.symbol)}`, sub:`${l.symbol} · ${nf(num(l.qty))} 股 · ${acctName(l.account_id)}`, amt:l.net, cur:'TWD' }));
@@ -1624,30 +1631,41 @@ async function api(action, payload) {
 }
 let flushing = null;
 let BACKEND_OLD = false;
+const MISSING = new Set();   // 後端還不認得的資料表：資料先留在待送佇列，後端更新後自動補送
+const TABLE_LABEL = { daily: '每日總資產', cf_items: '收支項目', cf_months: '每月現金流' };
 function flushOutbox() {
   if (flushing) return flushing;
   flushing = (async () => {
-    while (OUTBOX.length) {
-      const job = OUTBOX[0];
+    let i = 0;
+    while (i < OUTBOX.length) {
+      const job = OUTBOX[i];
+      if (MISSING.has(job.table)) { i++; continue; }
       let j;
       try { j = await api('upsert', { table: job.table, rows: job.rows }); }
       catch (e) {
-        if (/未知的資料表/.test(e.message)) {   // 後端還是舊版：丟掉這筆，避免卡住其他資料
-          OUTBOX.shift(); persist(); BACKEND_OLD = true;
-          toast('後端還是舊版，「' + job.table + '」沒有存到雲端。請到 Apps Script 部署「新版本」。', 7000); continue;
-        }
+        if (/未知的資料表/.test(e.message)) { MISSING.add(job.table); BACKEND_OLD = true; i++; continue; }
         throw e;
       }
       (j.data.rows || []).forEach(r => { const loc = DB[job.table][r.id]; if (!loc || loc.updated_at <= r.updated_at || job.rows.some(x => x.id === r.id)) DB[job.table][r.id] = r; });
-      OUTBOX.shift(); persist();
+      OUTBOX.splice(i, 1); persist();
     }
   })().finally(() => { flushing = null; });
   return flushing;
 }
+function oldBackendMsg() {
+  const t = [...MISSING].map(x => TABLE_LABEL[x] || x).join('、');
+  return `後端版本較舊，${t ? `「${t}」先存在這支手機，` : ''}還沒寫進 Google Sheet。請確認 Apps Script 已部署「新版本」，且 App 設定的網址就是那個部署的網址。更新後資料會自動補送。`;
+}
 async function syncAll() {
   await flushOutbox();
   const j = await api('getAll', { since: CFG.lastSync || '' });
-  BACKEND_OLD = !('daily' in j.data);
+  MISSING.clear(); TABLES.forEach(t => { if (!(t in j.data)) MISSING.add(t); });
+  BACKEND_OLD = MISSING.size > 0;
+  // v1.7 舊版前端遇到舊後端會丟掉現金流資料；後端更新後把本機的現金流整批補送一次
+  if (!CFG.cfPushed && !MISSING.has('cf_items') && !MISSING.has('cf_months')) {
+    ['cf_items', 'cf_months'].forEach(t => { const rs = Object.values(DB[t] || {}); if (rs.length) OUTBOX.push({ table: t, rows: rs }); });
+    CFG.cfPushed = '1'; persist(); await flushOutbox();
+  }
   TABLES.forEach(t => (j.data[t] || []).forEach(r => { const loc = DB[t][r.id]; if (!loc || !loc.updated_at || r.updated_at >= loc.updated_at) DB[t][r.id] = r; }));
   CFG.lastSync = j.serverTime; persist();
 }
@@ -1684,7 +1702,7 @@ async function refreshPublic() {
   return j;
 }
 async function saveDaily() {
-  if (BACKEND_OLD) return;
+  if (MISSING.has('daily')) return;
   const t = today();
   await saveRows('daily', [{ id: 'day-' + t, date: t, total_assets: String(Math.round(R.totalAssets)), mv: String(Math.round(R.mvTWD)),
     cash: String(Math.round(R.cashTWD)), fx: String(round2(R.fxNow * 1000) / 1000), source: 'app' }]);
@@ -1700,7 +1718,7 @@ async function doRefresh() {
     await ensureSnapshots();
     const d = await refreshQuotes(heldSymbols(), false, R.fundHoldings.filter(f => f.nav_code && f.units > 0).map(f => ({ id: f.id, code: f.nav_code })));
     await saveDaily();
-    if (BACKEND_OLD) { toast('股價已更新；但後端還是舊版，每日總資產沒有記錄。請到 Apps Script 部署「新版本」。', 7000); return; }
+    if (BACKEND_OLD) { toast('股價已更新。' + oldBackendMsg(), 9000); return; }
     toast(d.failed && d.failed.length ? `已更新，${d.failed.length} 檔沒有報價：${d.failed.join('、')}` : '股價已更新', d.failed && d.failed.length ? 4500 : 2000);
   } catch (e) { toast('更新失敗：' + e.message, 4000); }
   finally { refreshing = false; $('#refreshBtn').classList.remove('spin'); }
