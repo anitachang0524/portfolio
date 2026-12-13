@@ -522,7 +522,7 @@ function compute() {
     const paidAuto = hasSched ? Object.keys(sch).filter(m => m <= cm).reduce((s, m) => s + (intOf(m) ?? payOf(m)), 0) : monthly * monthsPaid;
     const paid = !blank(l.interest_paid_override) ? num(l.interest_paid_override) : paidAuto;
     return { ...l, kind, principal, rate, hasSched, payOf, intOf, invested, uninvested: kind === 'mortgage' ? 0 : Math.max(0, principal - invested), progress: principal ? invested/principal : 0,
-      monthly, monthlyInt, monthsPaid, paid, pay12, int12, intUnknown, annual: int12, impliedRate: principal ? int12 / principal : rate };
+      monthly, monthlyInt, monthsPaid, paid, pay12, int12, intUnknown, annual: int12, impliedRate: principal && (monthlyInt ?? monthly) ? (monthlyInt ?? monthly) * 12 / principal : rate };   // 約年利率：本月利息×12÷本金（剛開始的貸款不會被低估）
   });
   const invL = loans.filter(l => l.kind === 'invest');
   const loanSum = ['principal','invested','uninvested','paid'].reduce((o,k) => (o[k] = sum(invL,k), o), {});   // 淨資產與借款投資只算投資用借款
