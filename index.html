@@ -1195,7 +1195,7 @@ function computeAsOf(r, end, prices, rf) {
   const add = (id, amt, cur, tfx) => { const a = DB.accounts[id]; if (!a || a.deleted === '1') return; let v = amt;
     const ac = a.currency || 'TWD'; if (ac !== cur) v = convert(amt, cur === 'TWD' ? 1 : tfx, rf(ac)); bal[id] = (bal[id] || 0) + v; };
   r.trades.filter(t => t.opening !== '1' && t.date <= end).forEach(t => add(t.account_id, t.side === 'buy' ? -t.total : t.total, t.cur, t.fx));
-  r.fundTrades.filter(t => t.date <= end).forEach(t => add(t.account_id, t.side === 'sub' ? -t.total : t.total, t.cur, t.fx));
+  r.fundTrades.filter(t => t.opening !== '1' && t.date <= end).forEach(t => add(t.account_id, t.side === 'sub' ? -t.total : t.total, t.cur, t.fx));   // 期初基金不動用現金
   r.dividends.filter(d => d.pay <= end).forEach(d => add(d.account_id, d.net, d.cur, d.fx));
   r.lending.filter(l => l.date <= end).forEach(l => add(l.account_id, l.net, 'TWD', 1));
   r.flows.filter(c => c.date <= end).forEach(c => {
@@ -1207,8 +1207,12 @@ function computeAsOf(r, end, prices, rf) {
   // 借款
   const loan = r.loans.filter(l => l.start_date && l.start_date <= end && (!l.end_date || l.end_date > end)).reduce((s, l) => s + l.principal, 0);
   // 淨投入（成交匯率）
+  // 期初庫存不算投入；期初那一年在期初日之前的淨投入，由 params 的 opening_net_invested 補上（期初前的實際買賣淨額）
+  const openD = r.trades.concat(r.fundTrades).filter(t => t.opening === '1').reduce((m, t) => !m || t.date < m ? t.date : m, '');
+  const openAdj = num(kv('params').opening_net_invested);
   const inv = (from) => r.trades.filter(t => t.opening !== '1' && t.date >= from && t.date <= end).reduce((s, t) => s + (t.side === 'buy' ? t.twd : -t.twd), 0)
-    + r.fundTrades.filter(t => t.date >= from && t.date <= end).reduce((s, t) => s + (t.side === 'sub' ? t.twd : -t.twd), 0);
+    + r.fundTrades.filter(t => t.opening !== '1' && t.date >= from && t.date <= end).reduce((s, t) => s + (t.side === 'sub' ? t.twd : -t.twd), 0)
+    + (openD && openD >= from && openD <= end ? openAdj : 0);
   const income = r.dividends.filter(d => d.pay >= yStart && d.pay <= end).reduce((s, d) => s + d.twd, 0)
     + r.lending.filter(l => l.date >= yStart && l.date <= end).reduce((s, l) => s + l.twd, 0);
   const total = stockMv + fundMv + cash;
