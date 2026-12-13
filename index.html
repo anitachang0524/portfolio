@@ -1458,7 +1458,7 @@ function pageSet() {
   const syms = `<section class="card"><h2>代號覆寫<span class="sub"><button class="btn sm" data-new="symbols">＋ 新增</button></span></h2><div class="rows">${rows('symbols').map(s => `<div class="row tap" data-edit="symbols:${s.id}"><div class="main"><div class="t">${esc(s.symbol)} <span class="muted" style="font-weight:400">${s.market === 'TW' ? '台股' : '美股'}</span></div><div class="s">${[s.name && '名稱 ' + s.name, s.asset_class && '類別 ' + s.asset_class, s.tax_type && '稅別 ' + s.tax_type, s.quote_symbol && '報價 ' + s.quote_symbol, !blank(s.manual_price) && '手動價 ' + s.manual_price].filter(Boolean).map(esc).join(' · ')}</div></div></div>`).join('') || '<div class="empty">沒有覆寫，全部自動判斷。</div>'}</div></section>`;
   const data = `<section class="card"><h2>資料</h2><div class="chips" style="margin:0"><button class="btn sm" data-act="export">匯出 JSON</button><button class="btn sm danger" data-act="clearLocal">清除本機資料</button></div>
     <p class="hint">Excel 匯入在第四階段提供。清除本機資料不會刪除雲端試算表。</p><div id="clearMsg"></div></section>`;
-  const th = lsGet('pf_theme', 'auto');
+  const th = lsGet('pf_theme', 'dark');
   const look = `<section class="card"><h2>外觀</h2><div class="seg">${[['auto','跟隨系統'],['light','淺色'],['dark','深色']].map(([k,l]) => `<button data-theme-set="${k}" class="${th === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${connected() ? '' : '<div class="actions"><button class="btn sm" data-act="blankStart">清空範例，從空白開始</button></div>'}</section>`;
   return conn + accts + targets + params + syms + look + data;
@@ -1975,7 +1975,7 @@ function loadDemo() {
 }
 
 /* ================= 啟動 ================= */
-function applyTheme() { const t = lsGet('pf_theme', 'auto'); if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; }
+function applyTheme() { const t = lsGet('pf_theme', 'dark'); if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; }
 applyTheme();
 loadDB();
 render();
@@ -1988,6 +1988,7 @@ if (!connected() && !rows('daily').length) {   // 示範：產生一段範例走
 }
 if (!connected() && !rows('snapshots').length) saveSnapshot(startYear()).catch(() => {});
 if (connected()) doRefresh();
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}   // 請瀏覽器不要自動清掉本機資料（連線設定、主題）
 try { if ('serviceWorker' in navigator && /^https:$/.test(location.protocol) && !/claude/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 </script>
 </body>
