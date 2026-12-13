@@ -251,17 +251,19 @@ const pct = (n, d=1) => (isFinite(n) ? (n*100).toFixed(d) + '%' : '—');
 const spct = n => (n > 0 ? '+' : n < 0 ? '−' : '') + pct(Math.abs(n));
 const cls = n => n > 0 ? 'up' : n < 0 ? 'down' : '';
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
-const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+// 示範網址（?demo=1）：只用範例資料，不讀也不寫這台裝置上的連線設定與資料，自己的手機開也不會被蓋掉
+const DEMO_LINK = /[?&]demo=1\b/.test(location.search);
+const lsSet = (k, v) => { if (DEMO_LINK && k !== 'pf_theme') return; try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 
 /* ================= 狀態 ================= */
 let DB = {};            // table -> { id -> row }
-let CFG = lsGet('pf_cfg', { apiUrl:'', token:'', lastSync:'', lastQuote:'' });
-let OUTBOX = lsGet('pf_outbox', []);
+let CFG = DEMO_LINK ? { apiUrl:'', token:'', lastSync:'', lastQuote:'' } : lsGet('pf_cfg', { apiUrl:'', token:'', lastSync:'', lastQuote:'' });
+let OUTBOX = DEMO_LINK ? [] : lsGet('pf_outbox', []);
 let UI = { tab: 'home', holdTab: 'stock', holdAcct: '', recFilter: 'all', newMoney: '' };
 const connected = () => !!(CFG.apiUrl && CFG.token);
 
 function loadDB() {
-  const saved = lsGet('pf_db', null);
+  const saved = DEMO_LINK ? null : lsGet('pf_db', null);
   DB = {}; TABLES.forEach(t => DB[t] = {});
   if (saved) TABLES.forEach(t => DB[t] = saved[t] || {});
   else if (!connected()) loadDemo();
@@ -1833,7 +1835,7 @@ document.addEventListener('click', async e => {
   if (a === 'newFund') return openForm('funds');
   if (a === 'saveTargets') { await saveKV('targets', '[data-target]', 'target'); toast('目標已儲存'); return; }
   if (a === 'saveParams') { await saveKV('params', '[data-param]', 'param'); toast('參數已儲存'); return; }
-  if (a === 'connect') return connect();
+  if (a === 'connect') { if (DEMO_LINK) { toast('這是示範網址，不能連線。請開不含 ?demo=1 的網址'); return; } return connect(); }
   if (a === 'disconnect') { CFG = { apiUrl:'', token:'', lastSync:'', lastQuote:'' }; OUTBOX = []; DB = {}; TABLES.forEach(t => DB[t] = {}); loadDemo(); persist(); render(); toast('已改回示範模式'); return; }
   if (a === 'export') return exportJson();
   if (a === 'clearLocal') { $('#clearMsg').innerHTML = '<div class="confirm">清除這台裝置上的資料？雲端試算表不受影響。<span class="grow"></span><button class="btn sm danger" data-act="doClear">清除</button></div>'; return; }
@@ -1931,7 +1933,7 @@ function loadDemo() {
   put('accounts', { id:'A2', name:'國泰台幣交割戶', type:'台幣交割戶', currency:'TWD', broker:'國泰證券', fee_rate:'0.001425', fee_discount:'0.28', fee_min:'1', sort:'2' });
   put('accounts', { id:'A3', name:'元大複委託', type:'複委託', currency:'USD', broker:'元大證券', fee_rate:'0.001', fee_discount:'1', fee_min:'0', sort:'3' });
   put('accounts', { id:'A4', name:'基富通', type:'基金平台', currency:'TWD', broker:'基富通', sort:'4' });
-  put('loans', { id:'L1', name:'理財型房貸（範例）', principal:'2000000', rate:'2.55', start_date: PY + '-10-15', end_date:'', invested_amount:'', interest_paid_override:'' });
+  put('loans', { id:'L1', name:'投資借款（範例）', principal:'1500000', rate:'2.55', start_date: PY + '-10-15', end_date:'', invested_amount:'', interest_paid_override:'' });
   put('cash_flows', { date: PY + '-02-01', type:'deposit', to_account_id:'A2', amount_to:'600000', source:'自有', note:'' });
   put('cash_flows', { date: PY + '-12-20', type:'deposit', to_account_id:'A1', amount_to:'1200000', source:'自有', note:'' });
   put('cash_flows', { date: PY + '-12-20', type:'deposit', to_account_id:'A1', amount_to:'1500000', source:'借款', loan_id:'L1', note:'房貸撥款' });
