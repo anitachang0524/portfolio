@@ -880,9 +880,11 @@ const CF_AUTO_BASE = { passive: '自動：實際入帳，本月起加配息推�
 const CF_AUTO = new Proxy(CF_AUTO_BASE, { get: (o, k) => o[k] || (String(k).startsWith('loan:') ? '自動：' + (((DB.loans || {})[String(k).slice(5)] || {}).name || '貸款') + '還款' : '') });
 function cfItems() {
   if (!rows('cf_items').length) {   // 第一次使用：建立預設項目（固定 id，多台裝置不會重複）
-    const now = new Date().toISOString();
-    CF_DEFAULT.forEach(x => DB.cf_items[x.id] = { default_amount: '', auto: '', active: '', ...x, created_at: now, updated_at: now, deleted: '' });
-    if (connected()) OUTBOX.push({ table: 'cf_items', rows: CF_DEFAULT.map(x => DB.cf_items[x.id]) });
+    // 已連線但還沒跟雲端同步過（剛連線、清除本機資料後）：只在本機暫時顯示、不上傳，
+    // updated_at 留空，同步時雲端的項目一定蓋過它，避免把雲端設定好的項目洗回預設
+    const now = new Date().toISOString(), pending = connected() && !CFG.lastSync;
+    CF_DEFAULT.forEach(x => DB.cf_items[x.id] = { default_amount: '', auto: '', active: '', ...x, created_at: now, updated_at: pending ? '' : now, deleted: '' });
+    if (connected() && !pending) OUTBOX.push({ table: 'cf_items', rows: CF_DEFAULT.map(x => DB.cf_items[x.id]) });
     persist();
   }
   cfMerge(); cfLoanAuto();
@@ -911,7 +913,7 @@ function cfMerge() {
 }
 /** v1.8：有每月還款表後，預設的房貸、理財房貸、借款利息項目改為自動帶入還款表（只做一次） */
 function cfLoanAuto() {
-  if (CFG.v18cf || !rows('loan_schedule').length) return;
+  if (CFG.v18cf || !rows('loan_schedule').length || (connected() && !CFG.lastSync)) return;
   const map = { cf_mortgage: 'loans_mortgage', cf_inv_mortgage: DB.loans.loan_credit ? 'loan:loan_credit' : '', cf_loan_int: DB.loans.loan_sen ? 'loan:loan_sen' : '' };
   const now = new Date().toISOString(), items = [];
   Object.entries(map).forEach(([id, auto]) => { const x = DB.cf_items[id]; if (!auto || !x || x.deleted === '1') return;
@@ -1749,11 +1751,15 @@ async function syncAll() {
   BACKEND_OLD = MISSING.size > 0;
   // v1.7 舊版前端遇到舊後端會丟掉現金流資料；後端更新後把本機的現金流整批補送一次
   if (!CFG.cfPushed && !MISSING.has('cf_items') && !MISSING.has('cf_months')) {
-    ['cf_items', 'cf_months'].forEach(t => { const rs = Object.values(DB[t] || {}); if (rs.length) OUTBOX.push({ table: t, rows: rs }); });
+    ['cf_items', 'cf_months'].forEach(t => { const rs = Object.values(DB[t] || {}).filter(r => r.updated_at); if (rs.length) OUTBOX.push({ table: t, rows: rs }); });
     CFG.cfPushed = '1'; persist(); await flushOutbox();
   }
   TABLES.forEach(t => (j.data[t] || []).forEach(r => { const loc = DB[t][r.id]; if (!loc || !loc.updated_at || r.updated_at >= loc.updated_at) DB[t][r.id] = r; }));
+  // 雲端沒有收支項目時，才把本機暫時建立的預設項目送上去
+  const pend = Object.values(DB.cf_items || {}).filter(r => !r.updated_at);
+  if (pend.length) { const now = new Date().toISOString(); pend.forEach(r => r.updated_at = now); OUTBOX.push({ table: 'cf_items', rows: pend }); }
   CFG.lastSync = j.serverTime; persist();
+  if (pend.length) await flushOutbox();
 }
 function heldSymbols() {
   const set = new Map();
