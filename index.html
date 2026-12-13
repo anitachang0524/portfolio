@@ -218,7 +218,7 @@ input.inp.tgt-in{width:72px;text-align:right;padding:6px 8px;font-size:16px}
 <script>
 'use strict';
 /* ================= 基本工具 ================= */
-const TABLES = ['accounts','trades','fund_trades','funds','dividends','lending','cash_flows','loans','symbols','targets','params','prices','year_end','snapshots','daily','cf_items','cf_months','loan_schedule'];
+const TABLES = ['accounts','trades','fund_trades','funds','dividends','lending','cash_flows','loans','symbols','targets','params','prices','year_end','snapshots','daily','cf_items','cf_months','loan_schedule','div_forecast'];
 /* 訪客模式：填入你的 Apps Script /exec 網址（不含金鑰）。沒連線的人按重新整理時讀每日存檔報價；空字串＝停用 */
 const PUBLIC_QUOTES_URL = '';
 const $ = s => document.querySelector(s);
@@ -874,7 +874,7 @@ const CF_DEFAULT = [
   { id:'cf_mortgage', name:'房貸', type:'expense', sort:'11' }, { id:'cf_loan_int', name:'借款利息', type:'expense', sort:'12' },
   { id:'cf_inv_mortgage', name:'理財房貸', type:'expense', auto:'loan_interest', sort:'13' }, { id:'cf_insurance', name:'保險', type:'expense', sort:'14' },
 ];
-const CF_AUTO_BASE = { passive: '自動：配息＋借券＋權益補償', loan_interest: '自動：全部貸款還款', loans_mortgage: '自動：房貸還款（還款表）' };
+const CF_AUTO_BASE = { passive: '自動：實際入帳，本月起加配息推估', loan_interest: '自動：全部貸款還款', loans_mortgage: '自動：房貸還款（還款表）' };
 const CF_AUTO = new Proxy(CF_AUTO_BASE, { get: (o, k) => o[k] || (String(k).startsWith('loan:') ? '自動：' + (((DB.loans || {})[String(k).slice(5)] || {}).name || '貸款') + '還款' : '') });
 function cfItems() {
   if (!rows('cf_items').length) {   // 第一次使用：建立預設項目（固定 id，多台裝置不會重複）
@@ -920,7 +920,14 @@ function cfLoanAuto() {
 const monthEnd = m => { const [y, mo] = m.split('-').map(Number); return dstr(new Date(y, mo, 0)); };
 function cfAutoValue(item, m, r) {
   const a = m + '-01', b = monthEnd(m);
-  if (item.auto === 'passive') return r.dividends.filter(d => d.pay >= a && d.pay <= b).reduce((s, d) => s + d.twd, 0) + r.lending.filter(l => l.date >= a && l.date <= b).reduce((s, l) => s + l.twd, 0);
+  if (item.auto === 'passive') {
+    const act = r.dividends.filter(d => d.pay >= a && d.pay <= b).reduce((s, d) => s + d.twd, 0) + r.lending.filter(l => l.date >= a && l.date <= b).reduce((s, l) => s + l.twd, 0);
+    if (m < curMonth()) return act;   // 已結束的月份：實際入帳
+    // 本月起：加上配息推估（後端每月 1 日依持股重算）；本月已經入帳的那一檔不再重複估
+    const fc = rows('div_forecast').filter(f => f.month === m);
+    const paid = new Set(r.dividends.filter(d => d.pay >= a && d.pay <= b).map(d => d.account_id + '|' + d.symbol));
+    return act + fc.filter(f => !paid.has(f.account_id + '|' + String(f.symbol).toUpperCase())).reduce((s, f) => s + num(f.net), 0);
+  }
   if (item.auto === 'loan_interest') return r.loans.reduce((s, l) => s + l.payOf(m), 0);
   if (item.auto === 'loans_mortgage') return r.loans.filter(l => l.kind === 'mortgage').reduce((s, l) => s + l.payOf(m), 0);
   if (String(item.auto).startsWith('loan:')) { const l = r.loans.find(x => x.id === item.auto.slice(5)); return l ? l.payOf(m) : 0; }
