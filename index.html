@@ -622,10 +622,10 @@ function pageHome() {
   const dupBox = dup ? `<div class="banner" style="background:var(--up-soft)"><b class="up">持股可能重複</b><span>期初庫存（${openD}）之前還有 ${dup} 筆股票交易沒有刪除，持股會被算兩次。請在 Apps Script 執行 startFromOpening，再回來按更新。</span></div>` : '';
   const alertBox = catAlert.length ? `<div class="banner" style="background:var(--up-soft)"><b class="up">配置偏離</b><span>超過 ±${nf(r.band * 100)}%：${catAlert.join('、')}。建議金額見下方「資產配置與再平衡」。</span></div>` : '';
   const hero = `<section class="card hero">
-    <div class="lbl">淨資產（新台幣，總資產－投資用借款）</div>
-    <div class="big">${money(r.netAssets)}</div>
+    <div class="lbl">總資產（新台幣）</div>
+    <div class="big">${money(r.totalAssets)}</div>
     <div class="kv">
-      <div><div class="k">總資產</div><div class="v">${money(r.totalAssets)}</div></div>
+      <div><div class="k">淨資產（總資產－投資用借款）</div><div class="v">${money(r.netAssets)}</div></div>
       <div><div class="k">投資用借款</div><div class="v">${money(r.loanSum.principal)}</div></div>
       <div><div class="k">累計總損益</div><div class="v ${cls(r.cumPL)}">${signed(r.cumPL)}</div></div>
       <div><div class="k">累計投報率</div><div class="v ${cls(r.cumRet)}">${spct(r.cumRet)}</div></div>
