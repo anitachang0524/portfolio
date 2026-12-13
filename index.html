@@ -701,7 +701,7 @@ function pageHome() {
     </div>` : ''}
     <p class="hint">利息覆蓋率＝被動收入 ÷ 利息；還款覆蓋率＝被動收入 ÷ 還款（含本金）。≥ 1 代表被動收入付得起。寬限期內還款額就是利息。${L.intUnknown ? '<br><span class="up">*</span> 有月份的還款已含本金、但沒有利息拆分，暫以還款額計，利息覆蓋率會偏低；之後在還款表補上利息即可。' : ''}淨資產只扣投資用借款，房貸不扣（房子不計入資產）。</p></section>` : '';
 
-  return dupBox + alertBox + hero + `<div class="grid2">${cashCard}${allocCard}</div>` + tickerCard(r) + investCard + plCard + loanCard;
+  return dupBox + alertBox + hero + `<div class="grid2">${dailyCard()}${allocCard}</div>` + tickerCard(r) + investCard + plCard + loanCard + cashCard;   // 總資產／淨資產曲線放上方，可投資餘額移到最下面
 }
 
 function investChart(iv) {
@@ -1154,7 +1154,7 @@ function dailyCard() {
       <div class="chips" style="margin:6px 0 0"><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--accent)"></i>總資產</span><span class="muted" style="font-size:12.5px"><i class="dot" style="background:var(--warn)"></i>淨資產（扣投資用借款）</span></div>
       <p class="hint">最新 ${esc(last.date)}：總資產 <b>${money(last.v)}</b>${last.n != null ? `，淨資產 <b>${money(last.n)}</b>` : ''}。區間變化：總資產 <span class="${cls(ch)}">${signed(ch)}（${spct(pts[0].v ? ch / pts[0].v : 0)}）</span>${chN != null ? `，淨資產 <span class="${cls(chN)}">${signed(chN)}</span>` : ''}。共 ${pts.length} 筆，每天 14:30 記一次；含入金與投入，不等於投資報酬。</p>`;
   }
-  return `<section class="card"><h2>每日總資產<span class="sub">${chips}</span></h2>${body}</section>`;
+  return `<section class="card"><h2>總資產／淨資產走勢<span class="sub">${chips}</span></h2>${body}</section>`;
 }
 
 /* ================= 年度：現金收入、年底資產存檔 ================= */
