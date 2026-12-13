@@ -603,7 +603,7 @@ function render() {
   $('#ttl').textContent = TABDEF.find(t => t[0] === UI.tab)[1];
   $('#stamp').textContent = stampText();
   const pages = { home: pageHome, hold: pageHold, year: pageYear, rec: pageRec, cash: pageCash, set: pageSet };
-  const banner = connected() ? (OUTBOX.length ? `<div class="banner"><b>待上傳</b><span>${OUTBOX.length} 筆變更尚未同步，連上網路後按右上角重新整理。</span></div>` : '')
+  const banner = connected() ? (OUTBOX.length ? `<div class="banner"><b>待上傳</b><span>${OUTBOX.length} 筆變更尚未同步。${esc(syncErrText())}</span><button class="btn sm" data-act="flushNow">立即重送</button></div>` : '')
     : PUBLIC_QUOTES_URL ? `<div class="banner"><b>訪客模式</b><span>資料只存在這台裝置；按右上角載入每日存檔報價（非即時）。持有人到「設定 → 連線」填入網址與金鑰後改用雲端資料。</span></div>`
     : `<div class="banner"><b>示範模式</b><span>畫面上是範例資料與範例價格。到「設定 → 連線」填入 Apps Script 網址與金鑰後，改用你的資料。</span></div>`;
   $('#page').innerHTML = banner + pages[UI.tab]();
@@ -1689,7 +1689,7 @@ async function saveRows(table, list) {
   list.forEach(r => { const prev = DB[table][r.id] || { created_at: now }; DB[table][r.id] = { ...prev, ...r, updated_at: now }; });
   if (connected()) OUTBOX.push({ table, rows: list.map(r => DB[table][r.id]) });
   persist(); render();
-  if (connected()) flushOutbox().then(() => render()).catch(() => {});
+  if (connected()) flushOutbox().then(() => render()).catch(() => { render(); retryLater(); });
 }
 async function removeRow(table, id) { await saveRows(table, [{ ...DB[table][id], deleted: '1' }]); }
 
@@ -1700,6 +1700,22 @@ async function api(action, payload) {
 }
 let flushing = null;
 let BACKEND_OLD = false;
+let SYNC_ERR = '';     // 最近一次上傳失敗的原因（顯示在「待上傳」橫幅）
+let retryTimer = null, retryN = 0;
+/** 上傳失敗後自動重送：10 秒、30 秒、1 分、2 分、之後每 5 分鐘 */
+function retryLater() {
+  if (retryTimer || !connected() || !OUTBOX.length) return;
+  const wait = [10, 30, 60, 120][retryN] || 300; retryN++;
+  retryTimer = setTimeout(() => { retryTimer = null; flushOutbox().then(() => { retryN = 0; render(); }).catch(() => { render(); retryLater(); }); }, wait * 1000);
+}
+function syncErrText() {
+  const e = SYNC_ERR;
+  if (!e) return '連上網路後會自動上傳，也可以按「立即重送」。';
+  if (/鎖定|lock/i.test(e)) return '試算表正在忙（可能在更新股價或做每日快照），稍後會自動重送。';
+  if (/Failed to fetch|Load failed|NetworkError|網路/i.test(e)) return '連不到 Apps Script（網路不穩或部署網址有誤），稍後會自動重送。';
+  if (/HTTP/.test(e)) return 'Apps Script 回應錯誤（' + e + '），請確認部署權限為「任何人」，稍後會自動重送。';
+  return '上傳失敗：' + e + '。稍後會自動重送。';
+}
 const MISSING = new Set();   // 後端還不認得的資料表：資料先留在待送佇列，後端更新後自動補送
 const TABLE_LABEL = { daily: '每日總資產', cf_items: '收支項目', cf_months: '每月現金流', loan_schedule: '每月還款表' };
 function flushOutbox() {
@@ -1713,11 +1729,12 @@ function flushOutbox() {
       try { j = await api('upsert', { table: job.table, rows: job.rows }); }
       catch (e) {
         if (/未知的資料表/.test(e.message)) { MISSING.add(job.table); BACKEND_OLD = true; i++; continue; }
-        throw e;
+        SYNC_ERR = e.message; throw e;
       }
       (j.data.rows || []).forEach(r => { const loc = DB[job.table][r.id]; if (!loc || loc.updated_at <= r.updated_at || job.rows.some(x => x.id === r.id)) DB[job.table][r.id] = r; });
       OUTBOX.splice(i, 1); persist();
     }
+    SYNC_ERR = '';
   })().finally(() => { flushing = null; });
   return flushing;
 }
@@ -1789,7 +1806,7 @@ async function doRefresh() {
     await saveAppCash();
     if (BACKEND_OLD) { toast('股價已更新。' + oldBackendMsg(), 9000); return; }
     toast(d.failed && d.failed.length ? `已更新，${d.failed.length} 檔沒有報價：${d.failed.join('、')}` : '股價已更新', d.failed && d.failed.length ? 4500 : 2000);
-  } catch (e) { toast('更新失敗：' + e.message, 4000); }
+  } catch (e) { toast('更新失敗：' + e.message, 4000); if (OUTBOX.length) { render(); retryLater(); } }
   finally { refreshing = false; $('#refreshBtn').classList.remove('spin'); }
 }
 
@@ -1835,6 +1852,7 @@ document.addEventListener('click', async e => {
   if (a === 'newFund') return openForm('funds');
   if (a === 'saveTargets') { await saveKV('targets', '[data-target]', 'target'); toast('目標已儲存'); return; }
   if (a === 'saveParams') { await saveKV('params', '[data-param]', 'param'); toast('參數已儲存'); return; }
+  if (a === 'flushNow') { clearTimeout(retryTimer); retryTimer = null; retryN = 0; try { await flushOutbox(); toast('已上傳'); } catch (err) { toast(syncErrText(), 4500); retryLater(); } return render(); }
   if (a === 'connect') { if (DEMO_LINK) { toast('這是示範網址，不能連線。請開不含 ?demo=1 的網址'); return; } return connect(); }
   if (a === 'disconnect') { CFG = { apiUrl:'', token:'', lastSync:'', lastQuote:'' }; OUTBOX = []; DB = {}; TABLES.forEach(t => DB[t] = {}); loadDemo(); persist(); render(); toast('已改回示範模式'); return; }
   if (a === 'export') return exportJson();
@@ -1997,6 +2015,9 @@ if (!connected() && !rows('daily').length) {   // 示範：產生一段範例走
 }
 if (!connected() && !rows('snapshots').length) saveSnapshot(startYear()).catch(() => {});
 if (connected()) doRefresh();
+// 網路恢復、或切回這個 App 時，把待上傳的變更送出去
+window.addEventListener('online', () => { if (connected() && OUTBOX.length) flushOutbox().then(render).catch(() => { render(); retryLater(); }); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && connected() && OUTBOX.length && !refreshing) flushOutbox().then(render).catch(() => { render(); retryLater(); }); });
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}   // 請瀏覽器不要自動清掉本機資料（連線設定、主題）
 try { if ('serviceWorker' in navigator && /^https:$/.test(location.protocol) && !/claude/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 </script>
