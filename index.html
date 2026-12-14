@@ -97,6 +97,29 @@ main{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px
 .row .r{text-align:right;flex:none}
 .row .r .t{font-weight:600}
 .row.total{font-weight:700}
+.row .s.up{color:var(--up)} .row .s.down{color:var(--down)}
+/* 持股卡片 */
+.hsum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.hsum .k{font-size:12px;color:var(--muted)}
+.hsum .v{font-size:16px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hgrp{display:flex;align-items:baseline;gap:8px;font-size:13px;color:var(--muted);margin:2px 2px -4px}
+.hgrp b{color:var(--fg);font-size:14px}
+.hgrp .r{margin-left:auto}
+.hl{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:10px}
+.hc{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:14px 16px;min-width:0}
+.hc.tap{cursor:pointer}
+.hc.tap:active{background:var(--surface-2)}
+.hc .hd{display:flex;align-items:flex-start;gap:10px}
+.hc .nm{flex:1;min-width:0;font-weight:600;font-size:15.5px;line-height:1.3;overflow-wrap:anywhere}
+.hc .nm .sym{display:block;font-weight:400;font-size:12.5px;color:var(--muted);margin-top:2px}
+.hc .mv{text-align:right;flex:none}
+.hc .mv .v{font-weight:700;font-size:17px}
+.hc .mv .w{font-size:12px;color:var(--muted);margin-top:2px}
+.hc .g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 8px;margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)}
+.hc .g .k{font-size:11.5px;color:var(--muted)}
+.hc .g .v{font-size:14.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hc .ft{margin-top:8px;font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 10px}
+.hc .ft .tag{font-size:11px;padding:1px 6px;border-radius:6px;background:var(--surface-2)}
 .row.tap{cursor:pointer}
 .row.tap:active{background:var(--surface-2)}
 
@@ -1376,6 +1399,26 @@ function pageYear() {
 }
 
 /* ================= 持股 ================= */
+// 手機版：一檔一張卡片。上方總覽、依市場分組；卡片內三欄看損益，底部一行放股數／均價／現價。
+const holdMoney = (n, cur) => cur && cur !== 'TWD' ? money(Math.round(n), cur).replace(/\.00$/, '') : money(n, cur);
+const holdSigned = (n, cur) => (n > 0 ? '+' : n < 0 ? '−' : '') + holdMoney(Math.abs(n), cur);
+function holdCard({ attr, name, sub, mv, cur, weight, unreal, ret, xirr, foot, tags }) {
+  return `<div class="hc${attr ? ' tap' : ''}" ${attr || ''}>
+    <div class="hd"><div class="nm">${name}<span class="sym">${sub}</span></div>
+      <div class="mv"><div class="v">${holdMoney(mv, cur)}</div>${weight != null ? `<div class="w">占 ${pct(weight, 1)}</div>` : ''}</div></div>
+    <div class="g">
+      <div><div class="k">未實現損益</div><div class="v ${cls(unreal)}">${holdSigned(unreal, cur)}</div></div>
+      <div><div class="k">報酬率</div><div class="v ${cls(ret)}">${spct(ret)}</div></div>
+      <div><div class="k">年化</div><div class="v ${cls(xirr)}">${xirr != null ? spct(xirr) : '—'}</div></div></div>
+    <div class="ft">${foot.map(t => `<span>${t}</span>`).join('')}${(tags || []).map(t => `<span class="tag">${t}</span>`).join('')}</div></div>`;
+}
+function holdSummary(label, mv, un, cost) {
+  return `<section class="card"><div class="hsum">
+    <div><div class="k">${label}</div><div class="v">${money(mv)}</div></div>
+    <div><div class="k">未實現損益</div><div class="v ${cls(un)}">${signed(un)}</div></div>
+    <div><div class="k">報酬率</div><div class="v ${cls(un)}">${spct(cost ? un / cost : 0)}</div></div></div></section>`;
+}
+const holdGroup = (title, arr, card) => arr.length ? `<div class="hgrp"><b>${title}</b>${arr.length} 檔<span class="r">${money(arr.reduce((s,h) => s + h.mvTWD, 0))}</span></div><div class="hl">${arr.map(card).join('')}</div>` : '';
 function pageHold() {
   const r = R;
   const accts = r.accounts;
@@ -1384,19 +1427,34 @@ function pageHold() {
       : `<button class="btn sm" data-act="newFund">新增基金</button>`}</div>`;
   if (UI.holdTab === 'fund') {
     const list = r.fundHoldings;
-    return head + `<section class="card"><div class="rows">${list.map(f => `<div class="row tap" data-edit="funds:${f.id}">
-      <div class="main"><div class="t">${esc(f.name)}</div><div class="s">${nf(f.units, 4)} 單位 · 均價 ${nf(f.avg, 4)} · 淨值 ${f.nav ? nf(f.nav, 4) : '未填'}${f.nav_date ? '（' + esc(f.nav_date.slice(5)) + '）' : ''}${f.nav_code ? ' · 自動' : ' · 手動'} · ${f.asset_class || '股'}／${f.region || '—'}</div></div>
-      <div class="r"><div class="t">${money(f.mv, f.cur)}</div><div class="s ${cls(f.unreal)}">${signed(f.unreal, f.cur)} · ${spct(f.ret)}</div></div></div>`).join('') || '<div class="empty">尚無基金。先按「新增基金」建立，再到「紀錄」新增申購。</div>'}</div>
-      <p class="hint">填了 MoneyDJ 基金代碼的基金，按右上角重新整理時會自動更新淨值；其他基金點一下手動填寫。</p></section>`;
+    const open = list.filter(f => f.units > 0);
+    const tot = open.reduce((s,f) => s + f.mvTWD, 0);
+    const card = f => holdCard({ attr: `data-edit="funds:${f.id}"`, name: esc(f.name), sub: `${esc(f.asset_class || '股')}／${esc(f.region || '—')}`,
+      mv: f.mv, cur: f.cur, weight: f.units > 0 && tot ? f.mvTWD / tot : null, unreal: f.unreal, ret: f.ret, xirr: f.xirr,
+      foot: [`${nf(f.units, 4)} 單位`, `均價 ${nf(f.avg, 4)}`, `淨值 ${f.nav ? nf(f.nav, 4) : '<span class="up">未填</span>'}${f.nav_date ? '（' + esc(f.nav_date.slice(5)) + '）' : ''}`],
+      tags: [f.nav_code ? '自動淨值' : '手動淨值'] });
+    return head + (list.length ? (open.length ? holdSummary('基金市值', tot, open.reduce((s,f) => s + f.unrealTWD, 0), open.reduce((s,f) => s + f.costTWD, 0)) : '')
+        + `<div class="hl">${list.map(card).join('')}</div>`
+      : `<section class="card"><div class="empty">尚無基金。先按「新增基金」建立，再到「紀錄」新增申購。</div></section>`)
+      + `<p class="hint">填了 MoneyDJ 基金代碼的基金，按右上角重新整理時會自動更新淨值；其他基金點一下手動填寫。</p>`;
   }
   const list = (UI.holdAcct ? r.buildHoldings(UI.holdAcct) : r.holdings);
   const open = list.filter(h => h.qty > 0), closed = list.filter(h => h.qty <= 0);
-  const item = h => `<div class="row tap" data-sym="${h.market}|${esc(h.symbol)}">
-      <div class="main"><div class="t">${esc(h.name)} <span class="muted" style="font-weight:400">${esc(h.symbol)}</span></div>
-      <div class="s">${nf(h.qty, h.qty % 1 ? 4 : 0)} 股 · 均 ${nf(h.avg, 2)} · 現 ${h.priced ? nf(h.price, 2) + (h.manual ? '（手動）' : '') : '<span class="up">無報價</span>'}${h.chg != null ? ` <span class="${cls(h.chg)}">${h.chg > 0 ? '▲' : h.chg < 0 ? '▼' : ''}${pct(Math.abs(h.chg), 2)}</span>` : ''}${etfInfo(h.market, h.symbol) ? ` · 風險${etfInfo(h.market, h.symbol).risk}` : ''}${h.cur !== 'TWD' && h.cur !== 'USD' ? ' · ' + h.cur : ''}${h.cls === '債' ? ' · 債' : ''}</div></div>
-      <div class="r"><div class="t">${money(h.mv, h.cur)}</div><div class="s ${cls(h.unreal)}">${signed(h.unreal, h.cur)} · ${spct(h.ret)}</div>${h.xirr != null ? `<div class="s">年化 <span class="${cls(h.xirr)}">${spct(h.xirr)}</span></div>` : ''}</div></div>`;
-  return head + `<section class="card"><div class="rows">${open.map(item).join('') || '<div class="empty">尚無持股。到「紀錄」新增第一筆股票買進。</div>'}</div></section>`
-    + (closed.length ? `<section class="card"><h2>已出清<span class="sub">保留已實現損益</span></h2><div class="rows">${closed.map(h => `<div class="row"><div class="main"><div class="t">${esc(h.name)} <span class="muted" style="font-weight:400">${esc(h.symbol)}</span></div></div><div class="r"><div class="t ${cls(h.realized + h.div)}">${signed(h.realized + h.div, h.cur)}</div><div class="s">已實現＋配息</div></div></div>`).join('')}</div></section>` : '')
+  const tot = open.reduce((s,h) => s + h.mvTWD, 0);
+  const card = h => {
+    const e = etfInfo(h.market, h.symbol);
+    return holdCard({ attr: `data-sym="${h.market}|${esc(h.symbol)}"`, name: esc(h.name), sub: esc(h.symbol),
+      mv: h.mv, cur: h.cur, weight: tot ? h.mvTWD / tot : 0, unreal: h.unreal, ret: h.ret, xirr: h.xirr,
+      foot: [`${nf(h.qty, h.qty % 1 ? 4 : 0)} 股`, `均價 ${nf(h.avg, 2)}`,
+        `現價 ${h.priced ? nf(h.price, 2) : '<span class="up">無報價</span>'}${h.chg != null ? ` <span class="${cls(h.chg)}">${h.chg > 0 ? '▲' : h.chg < 0 ? '▼' : ''}${pct(Math.abs(h.chg), 2)}</span>` : ''}`],
+      tags: [h.cls === '債' ? '債' : '', e ? '風險' + e.risk : '', h.manual ? '手動價' : '', h.cur !== 'TWD' && h.cur !== 'USD' ? h.cur : ''].filter(Boolean) });
+  };
+  const body = open.length ? holdSummary('股票市值', tot, open.reduce((s,h) => s + h.unrealTWD, 0), open.reduce((s,h) => s + h.costTWD, 0))
+      + holdGroup('台股', open.filter(h => h.market === 'TW'), card) + holdGroup('美股', open.filter(h => h.market === 'US'), card)
+      + holdGroup('其他', open.filter(h => h.market !== 'TW' && h.market !== 'US'), card)
+    : '<section class="card"><div class="empty">尚無持股。到「紀錄」新增第一筆股票買進。</div></section>';
+  return head + body
+    + (closed.length ? `<div class="hgrp"><b>已出清</b>保留已實現損益</div><div class="hl">${closed.map(h => `<div class="hc"><div class="hd"><div class="nm">${esc(h.name)}<span class="sym">${esc(h.symbol)}</span></div><div class="mv"><div class="v ${cls(h.realized + h.div)}">${holdSigned(h.realized + h.div, h.cur)}</div><div class="w">已實現＋配息</div></div></div></div>`).join('')}</div>` : '')
     + `<p class="hint">點一下個股可設定手動價格、類別（股／債）或名稱。台股代號結尾 B 自動視為債券 ETF。</p>`;
 }
 
