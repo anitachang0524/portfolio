@@ -116,6 +116,7 @@ main{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px
 .hc .mv .v{font-weight:700;font-size:17px}
 .hc .mv .w{font-size:12px;color:var(--muted);margin-top:2px}
 .hc .g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 8px;margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)}
+.hc .g.g4{grid-template-columns:minmax(0,.85fr) minmax(0,1.25fr) minmax(0,.95fr) minmax(0,.95fr);gap:4px 6px}
 .hc .g .k{font-size:11.5px;color:var(--muted)}
 .hc .g .v{font-size:14.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hc .ft{margin-top:8px;font-size:12.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 10px}
@@ -1402,11 +1403,12 @@ function pageYear() {
 // 手機版：一檔一張卡片。上方總覽、依市場分組；卡片內三欄看損益，底部一行放股數／均價／現價。
 const holdMoney = (n, cur) => cur && cur !== 'TWD' ? money(Math.round(n), cur).replace(/\.00$/, '') : money(n, cur);
 const holdSigned = (n, cur) => (n > 0 ? '+' : n < 0 ? '−' : '') + holdMoney(Math.abs(n), cur);
-function holdCard({ attr, name, sub, mv, cur, weight, unreal, ret, xirr, foot, tags }) {
+function holdCard({ attr, name, sub, qty, mv, cur, weight, unreal, ret, xirr, foot, tags }) {
   return `<div class="hc${attr ? ' tap' : ''}" ${attr || ''}>
     <div class="hd"><div class="nm">${name}<span class="sym">${sub}</span></div>
       <div class="mv"><div class="v">${holdMoney(mv, cur)}</div>${weight != null ? `<div class="w">占 ${pct(weight, 1)}</div>` : ''}</div></div>
-    <div class="g">
+    <div class="g${qty ? ' g4' : ''}">${qty ? `
+      <div><div class="k">${qty.unit}</div><div class="v">${qty.n}</div></div>` : ''}
       <div><div class="k">未實現損益</div><div class="v ${cls(unreal)}">${holdSigned(unreal, cur)}</div></div>
       <div><div class="k">報酬率</div><div class="v ${cls(ret)}">${spct(ret)}</div></div>
       <div><div class="k">年化</div><div class="v ${cls(xirr)}">${xirr != null ? spct(xirr) : '—'}</div></div></div>
@@ -1431,7 +1433,8 @@ function pageHold() {
     const tot = open.reduce((s,f) => s + f.mvTWD, 0);
     const card = f => holdCard({ attr: `data-edit="funds:${f.id}"`, name: esc(f.name), sub: `${esc(f.asset_class || '股')}／${esc(f.region || '—')}`,
       mv: f.mv, cur: f.cur, weight: f.units > 0 && tot ? f.mvTWD / tot : null, unreal: f.unreal, ret: f.ret, xirr: f.xirr,
-      foot: [`${nf(f.units, 4)} 單位`, `均價 ${nf(f.avg, 4)}`, `淨值 ${f.nav ? nf(f.nav, 4) : '<span class="up">未填</span>'}${f.nav_date ? '（' + esc(f.nav_date.slice(5)) + '）' : ''}`],
+      qty: { unit: '單位', n: nf(f.units, 4) },
+      foot: [`均價 ${nf(f.avg, 4)}`, `淨值 ${f.nav ? nf(f.nav, 4) : '<span class="up">未填</span>'}${f.nav_date ? '（' + esc(f.nav_date.slice(5)) + '）' : ''}`],
       tags: [f.nav_code ? '自動淨值' : '手動淨值'] });
     return head + (list.length ? (open.length ? holdSummary('基金市值', tot, open.reduce((s,f) => s + f.unrealTWD, 0), open.reduce((s,f) => s + f.costTWD, 0)) : '')
         + `<div class="hl">${list.map(card).join('')}</div>`
@@ -1445,7 +1448,8 @@ function pageHold() {
     const e = etfInfo(h.market, h.symbol);
     return holdCard({ attr: `data-sym="${h.market}|${esc(h.symbol)}"`, name: esc(h.name), sub: esc(h.symbol),
       mv: h.mv, cur: h.cur, weight: tot ? h.mvTWD / tot : 0, unreal: h.unreal, ret: h.ret, xirr: h.xirr,
-      foot: [`${nf(h.qty, h.qty % 1 ? 4 : 0)} 股`, `均價 ${nf(h.avg, 2)}`,
+      qty: { unit: '股數', n: nf(h.qty, h.qty % 1 ? 4 : 0) },
+      foot: [`均價 ${nf(h.avg, 2)}`,
         `現價 ${h.priced ? nf(h.price, 2) : '<span class="up">無報價</span>'}${h.chg != null ? ` <span class="${cls(h.chg)}">${h.chg > 0 ? '▲' : h.chg < 0 ? '▼' : ''}${pct(Math.abs(h.chg), 2)}</span>` : ''}`],
       tags: [h.cls === '債' ? '債' : '', e ? '風險' + e.risk : '', h.manual ? '手動價' : '', h.cur !== 'TWD' && h.cur !== 'USD' ? h.cur : ''].filter(Boolean) });
   };
