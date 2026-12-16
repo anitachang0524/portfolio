@@ -1713,8 +1713,8 @@ function drawForm() {
     <h3>${id ? '編輯' : '新增'}${sc.title}<button class="iconbtn x" data-act="closeForm" aria-label="關閉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></h3>
     ${table === 'symbols' && f.symbol ? infoBox(f.market, f.symbol) : ''}<form class="form" id="theForm" autocomplete="off">${html}<div class="preview" id="pv" ${pv ? '' : 'hidden'}>${pv}</div></form>
     <div id="formErr" class="hint up"></div>
-    <div class="actions">${id ? '<button class="btn danger" data-act="askDel">刪除</button>' : ''}<span class="grow"></span><button class="btn" data-act="closeForm">取消</button><button class="btn pri" data-act="saveForm">儲存</button></div>
-    ${FORM.confirmDel ? '<div class="confirm">確定刪除這筆？<span class="grow"></span><button class="btn sm" data-act="cancelDel">取消</button><button class="btn sm danger" data-act="doDel">刪除</button></div>' : ''}
+    ${FORM.confirmDel ? '<div class="confirm" id="delConfirm" role="alert">確定刪除這筆？<span class="grow"></span><button class="btn sm" data-act="cancelDel">取消</button><button class="btn sm danger" data-act="doDel">確定刪除</button></div>'
+      : `<div class="actions">${id ? '<button class="btn danger" data-act="askDel">刪除</button>' : ''}<span class="grow"></span><button class="btn" data-act="closeForm">取消</button><button class="btn pri" data-act="saveForm">儲存</button></div>`}
   </div></div>`;
 }
 function updatePreview() {
@@ -1911,7 +1911,7 @@ document.addEventListener('click', async e => {
   const a = b.dataset.act;
   if (a === 'closeForm') return closeForm();
   if (a === 'saveForm') return saveForm();
-  if (a === 'askDel') { FORM.confirmDel = true; return drawForm(); }
+  if (a === 'askDel') { FORM.confirmDel = true; drawForm(); const c = $('#delConfirm'); if (c) c.scrollIntoView({ block: 'nearest' }); return; }   // 確認列在表單最下方，手機上常在畫面外，捲過去才看得到
   if (a === 'cancelDel') { FORM.confirmDel = false; return drawForm(); }
   if (a === 'doDel') { const { table, id } = FORM; closeForm(); await removeRow(table, id); toast('已刪除'); return; }
   if (a === 'blankStart') { TABLES.forEach(t => DB[t] = {}); const now = new Date().toISOString();
