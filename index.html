@@ -661,7 +661,7 @@ function pageHome() {
       總資產 ${money(r.totalAssets)} ＝ 股票市值 ${money(r.plSum.mv - r.fundMvTWD)} ＋ 基金市值 ${money(r.fundMvTWD)} ＋ 帳戶現金 <span class="${r.cashTWD < 0 ? 'up' : ''}">${money(r.cashTWD)}</span>
       <span class="muted">（美元以 USD/TWD ${r.fxNow.toFixed(3)} 換算${!connected() || (DB.prices['FX|USDTWD'] && DB.prices['FX|USDTWD'].fetched_at) ? '' : '，<b class="up">未取得即時匯率，使用備用匯率</b>'}）</span>
     </div>
-    ${r.cash.some(a => a.bal < 0) ? `<div class="confirm" style="background:var(--warn-soft)"><span><b>帳戶現金是負數，總資產因此偏低。</b>交易已扣款但還沒記入金：到「現金流」分頁的證券帳戶現金，對每個帳戶按「餘額校正」，輸入券商顯示的現金餘額。</span><button class="btn sm" data-tab="cash">前往現金流</button></div>` : ''}
+    ${r.cash.some(a => a.bal < 0) ? `<div class="confirm" style="background:var(--warn-soft)"><span><b>帳戶現金是負數，總資產因此偏低。</b>到「現金流」分頁按「月底更新餘額」，輸入各帳戶實際的現金。</span><button class="btn sm" data-tab="cash">前往現金流</button></div>` : ''}
     <p class="hint">累計投報率＝（目前市值＋賣出收回＋配息借券－累計買進）÷ 累計買進，以成交匯率計成本。年化報酬率依每筆買賣、配息的日期計算（XIRR），投入未滿 180 天不顯示。</p>
   </section>`;
 
@@ -670,12 +670,12 @@ function pageHome() {
     ${own.map(a => `<div class="row"><div class="main"><div class="t">${esc(a.name)}</div><div class="s">${esc(a.type || '')} · ${a.currency}</div></div>
       <div class="r"><div class="t ${a.bal < 0 ? 'up' : ''}">${money(a.bal, a.currency)}</div>${a.currency === 'USD' ? `<div class="s">≈ ${money(a.balTWD)}</div>` : ''}</div></div>`).join('') || '<div class="empty">尚未設定帳戶，到「設定 → 帳戶」新增。</div>'}
     <div class="row total"><div class="main">自有現金合計</div><div class="r">${money(r.cashTWD)}</div></div>
-    ${(() => { const ef = emergencyFund(r); if (!ef.amount) return '<div class="row"><div class="main"><div class="s">緊急預備金未設定（設定 → 投資目標）</div></div></div>';
+    ${(() => { const ef = emergencyFund(r); if (!ef.amount) return '';
       const avail = r.cashTWD - ef.amount;
       return `<div class="row"><div class="main"><div class="t">保留緊急預備金</div><div class="s">${esc(ef.how)}</div></div><div class="r"><div class="t">−${money(ef.amount)}</div></div></div>
         <div class="row total"><div class="main">可投資餘額</div><div class="r ${avail < 0 ? 'up' : ''}">${money(avail)}</div></div>`; })()}
     ${r.loans.length ? `<div class="row"><div class="main"><div class="t">借款未投入</div><div class="s">另列，不含在自有現金</div></div><div class="r"><div class="t">${money(r.loanSum.uninvested)}</div></div></div>` : ''}
-  </div>${own.some(a => a.bal < 0) ? '<p class="hint"><span class="up">紅字帳戶為負數</span>：可能漏記入金，或用「現金流 → 證券帳戶現金 → 餘額校正」對齊實際餘額。</p>' : ''}</section>`;
+  </div>${own.some(a => a.bal < 0) ? '<p class="hint"><span class="up">紅字帳戶為負數</span>：到「現金流 → 月底更新餘額」填入實際餘額。</p>' : ''}</section>`;
 
   const iv = r.invest;
   const investCard = `<section class="card"><h2>${iv.year} 年每月淨投入<span class="sub">買進－賣出，含基金</span></h2>
@@ -1081,7 +1081,7 @@ function cfMonthCards(r) {
       <div class="stat"><div class="k">本月淨投入（買進－賣出）</div><div class="v">${money(c.invested)}</div></div>
       <div class="stat"><div class="k">投入後剩餘</div><div class="v ${cls(c.left)}">${signed(c.left)}</div></div>
     </div>
-    <p class="hint">薪資收入含獎金、加班費。輸入框填當月實際金額；空白＝用全年規劃或預設（灰字），清空即恢復。</p></section>`;
+    <p class="hint">這裡是收支預算，不會改變帳戶現金。薪資收入含獎金、加班費。輸入框填當月實際金額；空白＝用全年規劃或預設（灰字），清空即恢復。</p></section>`;
   const list = cfRange(r, 12, curMonth()).filter(x => !x.inactive);
   const tot = k => list.reduce((s, x) => s + x[k], 0);
   const inc12 = tot('income'), exp12 = tot('expense'), net12 = tot('net'), pas12 = tot('passive');
@@ -1471,18 +1471,19 @@ function recItems() {
   r.dividends.forEach(d => out.push({ table:'dividends', id:d.id, date:d.pay, title:`配息 ${d.kind === 'fund' ? fundName(d.fund_id) : symName(d.market, d.symbol)}`, sub:`除息 ${d.ex_date} · ${nf(d.qty, d.kind === 'fund' ? 4 : 0)} ${d.kind === 'fund' ? '單位' : '股'} · 每${d.kind === 'fund' ? '單位' : '股'} ${nf(d.perShare, 4)} · ${acctName(d.account_id)}`, amt:d.net, cur:d.cur }));
   r.lending.forEach(l => out.push({ table:'lending', id:l.id, date:l.date, title:`${l.kind === 'comp' ? '權益補償' : '借券'} ${symName('TW', l.symbol)}`, sub:`${l.symbol} · ${nf(num(l.qty))} 股 · ${acctName(l.account_id)}`, amt:l.net, cur:'TWD' }));
   r.flows.forEach(c => {
-    const t = c.type === 'deposit' ? '入金' : c.type === 'withdraw' ? '出金' : '轉帳／換匯';
+    const adj = c.note === '餘額校正' || c.note === '月底餘額更新';
+    const t = adj ? '餘額更新（補差額）' : c.type === 'deposit' ? (c.source === '借款' ? '借款撥入' : '入金') : c.type === 'withdraw' ? '出金' : '轉帳／換匯';
     const sub = c.type === 'deposit' ? `→ ${acctName(c.to_account_id)}${c.source === '借款' ? ' · 借款' : ''}` : c.type === 'withdraw' ? `${acctName(c.from_account_id)} →` : `${acctName(c.from_account_id)} → ${acctName(c.to_account_id)}`;
     const amt = c.type === 'withdraw' ? -num(c.amount_from) : c.type === 'deposit' ? c.amtTo : num(c.amount_from);
     const cur = c.type === 'deposit' ? c.toCur : c.fromCur;
-    out.push({ table:'cash_flows', id:c.id, date:c.date, title:t + (c.note ? '：' + c.note : ''), sub, amt, cur, neutral: c.type === 'transfer' });
+    out.push({ table:'cash_flows', id:c.id, date:c.date, title:t + (c.note && !adj ? '：' + c.note : ''), sub, amt, cur, neutral: c.type === 'transfer' });
   });
   return out.sort((a,b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
 }
 function pageRec() {
   const items = recItems().filter(i => UI.recFilter === 'all' || i.table === UI.recFilter);
   const chips = `<div class="chips">${[['all','全部'], ...REC_TYPES].map(([k,l]) => `<button class="chip ${UI.recFilter === k ? 'on' : ''}" data-recf="${k}">${l}</button>`).join('')}</div>`;
-  const add = `<section class="card"><h2>新增紀錄</h2><div class="chips" style="margin:0">${REC_TYPES.map(([k,l]) => `<button class="btn sm" data-new="${k}">＋ ${l}</button>`).join('')}</div></section>`;
+  const add = `<section class="card"><h2>新增紀錄</h2><div class="chips" style="margin:0">${REC_TYPES.filter(([k]) => k !== 'cash_flows').map(([k,l]) => `<button class="btn sm" data-new="${k}">＋ ${l}</button>`).join('')}</div></section>`;
   let lastMonth = '';
   const list = items.map(i => {
     const m = (i.date || '').slice(0,7); let hdr = '';
@@ -1496,13 +1497,16 @@ function pageRec() {
 function pageCash() {
   const r = R;
   const cf = cashflowCards(r);
-  const accts = `<section class="card"><h2>證券帳戶現金</h2><div class="rows">${r.cash.map(a => `<div class="row"><div class="main"><div class="t">${esc(a.name)}</div><div class="s">${esc(a.type || '')} · ${a.currency}${a.broker ? ' · ' + esc(a.broker) : ''}</div></div>
-      <div class="r"><div class="t ${a.bal < 0 ? 'up' : ''}">${money(a.bal, a.currency)}</div><button class="btn sm" data-adjust="${a.id}" style="margin-top:4px">餘額校正</button></div></div>`).join('') || '<div class="empty">尚未設定帳戶。</div>'}
+  const ADJ = ['餘額校正', '月底餘額更新'];
+  const lastUpd = id => r.flows.filter(c => ADJ.includes(c.note) && (c.to_account_id === id || c.from_account_id === id)).reduce((m, c) => c.date > m ? c.date : m, '');
+  const accts = `<section class="card"><h2>帳戶現金<span class="sub"><button class="btn sm pri" data-act="monthEnd">月底更新餘額</button></span></h2><div class="rows">${r.cash.map(a => { const lu = lastUpd(a.id); return `<div class="row"><div class="main"><div class="t">${esc(a.name)}</div><div class="s">${a.currency} · ${lu ? `${esc(lu)} 更新後自動加減` : '尚未更新過'}</div></div>
+      <div class="r"><div class="t ${a.bal < 0 ? 'up' : ''}">${money(a.bal, a.currency)}</div>${a.currency !== 'TWD' ? `<div class="s">≈ ${money(a.balTWD)}</div>` : ''}</div></div>`; }).join('') || '<div class="empty">尚未設定帳戶。</div>'}
     <div class="row total"><div class="main">合計（新台幣）</div><div class="r">${money(r.cashTWD)}</div></div></div>
-    <p class="hint">餘額＝入金－出金±轉帳－買進＋賣出＋配息＋借券－基金申購＋贖回。與券商對帳單不同時用「餘額校正」補一筆差額。</p></section>`;
+    <p class="hint">每月底按「月底更新餘額」，填各帳戶準備拿來投資的現金（不含緊急預備金）。月中的買賣、配息、借券收入會自動加減，所以這裡隨時是推算到今天的餘額。</p>
+    <div class="chips" style="margin:10px 0 0"><span class="muted" style="font-size:12.5px;align-self:center">其他異動：</span><button class="btn sm" data-flow="loan">借款撥入</button><button class="btn sm" data-flow="transfer">帳戶間轉帳／換匯</button></div></section>`;
   const loans = `<section class="card"><h2>貸款<span class="sub"><button class="btn sm" data-new="loans">＋ 新增貸款</button></span></h2><div class="rows">${r.loans.map(l => `<div class="row tap" data-edit="loans:${l.id}"><div class="main"><div class="t">${esc(l.name)} <span class="pill ${l.kind === 'mortgage' ? '' : 'acc'}">${l.kind === 'mortgage' ? '房貸' : '投資用'}</span></div><div class="s">本月還款 ${money(l.monthly)}${l.monthlyInt != null && l.monthlyInt !== l.monthly ? `（利息 ${money(l.monthlyInt)}）` : ''} · ${l.hasSched ? '依還款表' : `年利率 ${nf(l.rate*100, 2)}%`} · 已繳 ${l.monthsPaid} 期${l.impliedRate && l.kind !== 'mortgage' ? ` · 約年利率 ${nf(l.impliedRate*100, 2)}%` : ''}</div></div><div class="r"><div class="t">${l.principal ? money(l.principal) : '—'}</div><div class="s">${l.kind === 'mortgage' ? '淨資產不扣' : '淨資產扣除'}</div></div></div>`).join('') || '<div class="empty">沒有貸款。</div>'}</div>
     <p class="hint">每月還款與利息來自「每月還款表」（loan_schedule 分頁）。投資用借款的本金會從淨資產扣除；房貸不扣，因為房子不計入資產。</p></section>`;
-  return cf + accts + loans + `<section class="card"><h2>資金異動</h2><div class="chips" style="margin:0"><button class="btn sm" data-new="cash_flows">＋ 入金／出金／換匯</button></div></section>`;
+  return cf + accts + loans;
 }
 
 /* ================= 設定 ================= */
@@ -1880,7 +1884,7 @@ async function doRefresh() {
 
 /* ================= 事件 ================= */
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-cfv],[data-cfy],[data-cfm],[data-drange],[data-theme-set],[data-tab],[data-act],[data-new],[data-edit],[data-hold],[data-recf],[data-incyear],[data-snapnew],[data-snap],[data-seg],[data-adjust],[data-sym],[data-close]');
+  const b = e.target.closest('[data-cfv],[data-cfy],[data-cfm],[data-drange],[data-theme-set],[data-tab],[data-act],[data-new],[data-edit],[data-hold],[data-recf],[data-incyear],[data-snapnew],[data-snap],[data-seg],[data-adjust],[data-flow],[data-sym],[data-close]');
   if (!b) return;
   if (b.dataset.close && e.target !== b) return;
   if (b.dataset.close) return closeForm();
@@ -1903,6 +1907,7 @@ document.addEventListener('click', async e => {
   }
   if (b.dataset.seg) { FORM.f[b.dataset.seg] = b.dataset.val; if (b.dataset.seg === 'account_id') {} drawForm(); return; }
   if (b.dataset.adjust) return openAdjust(b.dataset.adjust);
+  if (b.dataset.flow) return openForm('cash_flows', null, b.dataset.flow === 'loan' ? { type:'deposit', source:'借款', loan_id: (rows('loans').find(l => l.kind !== 'mortgage') || {}).id || '' } : { type:'transfer' });
   const a = b.dataset.act;
   if (a === 'closeForm') return closeForm();
   if (a === 'saveForm') return saveForm();
@@ -1927,9 +1932,12 @@ document.addEventListener('click', async e => {
   if (a === 'clearLocal') { $('#clearMsg').innerHTML = '<div class="confirm">清除這台裝置上的資料？雲端試算表不受影響。<span class="grow"></span><button class="btn sm danger" data-act="doClear">清除</button></div>'; return; }
   if (a === 'doClear') { try { localStorage.removeItem('pf_db'); localStorage.removeItem('pf_outbox'); } catch (err) {} CFG.lastSync = ''; OUTBOX = []; DB = {}; TABLES.forEach(t => DB[t] = {}); if (!connected()) loadDemo(); persist(); render(); if (connected()) doRefresh(); toast('已清除本機資料'); return; }
   if (a === 'saveAdjust') return saveAdjust();
+  if (a === 'monthEnd') return openMonthEnd();
+  if (a === 'saveMonthEnd') return saveMonthEnd();
 });
 document.addEventListener('input', e => {
   const el = e.target;
+  if (el.classList && el.classList.contains('me')) { const d = el.nextElementSibling, v = blank(el.value) ? null : round2(num(el.value) - num(el.dataset.cur)); d.innerHTML = v == null ? '' : v === 0 ? '與推算相同' : `${v > 0 ? '比推算多' : '比推算少'} ${nf(Math.abs(v), (DB.accounts[el.dataset.acct] || {}).currency === 'TWD' ? 0 : 2)}`; return; }
   if (FORM && el.dataset.fk) { FORM.f[el.dataset.fk] = el.value; updatePreview(); }
 });
 document.addEventListener('change', e => {
@@ -1965,6 +1973,29 @@ function openAdjust(acctId) {
     <p class="hint" style="margin:0 0 10px">系統目前算出 <b>${money(a.bal, a.currency)}</b>。輸入券商或銀行顯示的實際餘額，會自動新增一筆入金或出金補足差額。</p>
     <div class="form"><div class="f full"><label for="adjVal">實際餘額（${a.currency}）</label><input class="inp" id="adjVal" inputmode="decimal" data-acct="${a.id}" data-cur="${a.bal}"></div></div>
     <div class="actions"><span class="grow"></span><button class="btn" data-act="closeForm">取消</button><button class="btn pri" data-act="saveAdjust">校正</button></div></div></div>`;
+}
+function openMonthEnd() {
+  FORM = null;
+  const list = R.cash.filter(a => a.active !== '0');
+  $('#layer').innerHTML = `<div class="sheet-bg" data-close="1"><div class="sheet" role="dialog" aria-modal="true" aria-label="月底更新餘額">
+    <h3>月底更新餘額<button class="iconbtn x" data-act="closeForm" aria-label="關閉"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></h3>
+    <p class="hint" style="margin:0 0 10px">填各帳戶現在準備投資的現金。灰字是系統推算的餘額，沒變的帳戶留空即可。差額會記成一筆「餘額更新」，日期 ${esc(today())}。</p>
+    <div class="form">${list.map(a => `<div class="f full"><label for="me_${a.id}">${esc(a.name)}（${a.currency}）</label><input class="inp me" id="me_${a.id}" inputmode="decimal" data-acct="${a.id}" data-cur="${a.bal}" placeholder="${esc(nf(a.bal, a.currency === 'TWD' ? 0 : 2))}"><div class="s muted me-d" style="font-size:12.5px;margin-top:4px"></div></div>`).join('')}</div>
+    <div class="actions"><span class="grow"></span><button class="btn" data-act="closeForm">取消</button><button class="btn pri" data-act="saveMonthEnd">儲存</button></div></div></div>`;
+}
+async function saveMonthEnd() {
+  const out = [];
+  document.querySelectorAll('#layer input.me').forEach(el => {
+    if (blank(el.value)) return;
+    const id = el.dataset.acct, diff = round2(num(el.value) - num(el.dataset.cur));
+    if (Math.abs(diff) < 0.005) return;
+    out.push(diff > 0 ? { id: uuid(), date: today(), type:'deposit', to_account_id: id, amount_to: String(diff), source:'自有', note:'月底餘額更新' }
+      : { id: uuid(), date: today(), type:'withdraw', from_account_id: id, amount_from: String(-diff), note:'月底餘額更新' });
+  });
+  closeForm();
+  if (!out.length) { toast('餘額沒有變動'); return; }
+  await saveRows('cash_flows', out);
+  toast(`已更新 ${out.length} 個帳戶`);
 }
 async function saveAdjust() {
   const el = $('#adjVal'); const actual = num(el.value); const curBal = num(el.dataset.cur); const id = el.dataset.acct;
