@@ -727,7 +727,7 @@ function pageHome() {
     </div>` : ''}
     <p class="hint">利息覆蓋率＝被動收入 ÷ 利息；還款覆蓋率＝被動收入 ÷ 還款（含本金）。≥ 1 代表被動收入付得起。寬限期內還款額就是利息。${L.intUnknown ? '<br><span class="up">*</span> 有月份的還款已含本金、但沒有利息拆分，暫以還款額計，利息覆蓋率會偏低；之後在還款表補上利息即可。' : ''}淨資產只扣投資用借款，房貸不扣（房子不計入資產）。</p></section>` : '';
 
-  return dupBox + alertBox + hero + `<div class="grid2">${dailyCard()}${allocCard}</div>` + tickerCard(r) + investCard + plCard + loanCard + cashCard;   // 總資產／淨資產曲線放上方，可投資餘額移到最下面
+  return dupBox + alertBox + hero + `<div class="grid2">${dailyCard()}${allocCard}</div>` + investCard + plCard + loanCard + cashCard + tickerCard(r);   // 總資產／淨資產曲線放上方；可投資餘額、逐檔目標與再平衡放最下面
 }
 
 function investChart(iv) {
