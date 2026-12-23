@@ -895,7 +895,7 @@ function infoBox(market, symbol) {
 
 /* ================= 現金流 ================= */
 const CF_DEFAULT = [
-  { id:'cf_salary', name:'薪資收入', type:'income', sort:'1' }, { id:'cf_side', name:'老公家用', type:'income', sort:'4' },
+  { id:'cf_salary', name:'薪資收入', type:'income', sort:'1' }, { id:'cf_side', name:'家用收入', type:'income', sort:'4' },
   { id:'cf_passive', name:'被動收入（股利＋借券＋權益補償）', type:'income', auto:'passive', sort:'5' },
   { id:'cf_mortgage', name:'房貸', type:'expense', sort:'11' }, { id:'cf_loan_int', name:'借款利息', type:'expense', sort:'12' },
   { id:'cf_inv_mortgage', name:'理財房貸', type:'expense', auto:'loan_interest', sort:'13' }, { id:'cf_insurance', name:'保險', type:'expense', sort:'14' },
@@ -917,7 +917,7 @@ function cfItems() {
 /** v1.7 的獎金、加班費併入薪資收入：各月已填金額加總到薪資收入，兩個項目移除 */
 function cfMerge() {
   const side = DB.cf_items.cf_side;
-  if (side && side.name === '業外收入') { const x = { ...side, name: '老公家用', updated_at: new Date().toISOString() }; DB.cf_items.cf_side = x; if (connected()) OUTBOX.push({ table: 'cf_items', rows: [x] }); persist(); }
+  if (side && side.name === '業外收入') { const x = { ...side, name: '家用收入', updated_at: new Date().toISOString() }; DB.cf_items.cf_side = x; if (connected()) OUTBOX.push({ table: 'cf_items', rows: [x] }); persist(); }
   const old = ['cf_bonus', 'cf_overtime'].map(id => DB.cf_items[id]).filter(x => x && x.deleted !== '1');
   if (!old.length) return;
   const now = new Date().toISOString(), sal = DB.cf_items.cf_salary, items = [], months = [];
@@ -941,7 +941,7 @@ function cfLoanAuto() {
   const map = { cf_mortgage: 'loans_mortgage', cf_inv_mortgage: DB.loans.loan_credit ? 'loan:loan_credit' : '', cf_loan_int: DB.loans.loan_sen ? 'loan:loan_sen' : '' };
   const now = new Date().toISOString(), items = [];
   Object.entries(map).forEach(([id, auto]) => { const x = DB.cf_items[id]; if (!auto || !x || x.deleted === '1') return;
-    if (!x.auto || x.auto === 'loan_interest') { const y = { ...x, auto, updated_at: now }; if (id === 'cf_loan_int' && x.name === '借款利息') y.name = '森原樹借款利息'; DB.cf_items[id] = y; items.push(y); } });
+    if (!x.auto || x.auto === 'loan_interest') { const y = { ...x, auto, updated_at: now }; DB.cf_items[id] = y; items.push(y); } });
   if (items.length && connected()) OUTBOX.push({ table: 'cf_items', rows: items });
   CFG.v18cf = '1'; persist();
 }
@@ -2089,7 +2089,7 @@ function loadDemo() {
   put('lending', { date: Y + '-09-05', account_id:'A1', symbol:'2330', qty:'500', gross:'3200', fee:'960', tax:'0' });
   put('symbols', { market:'US', symbol:'BND', name:'Vanguard 總體債券 ETF', asset_class:'債', tax_type:'', quote_symbol:'', manual_price:'', target_pct:'10' });
   [['TW','0050','25'],['TW','2330','15'],['US','VOO','20'],['US','AAPL','5'],['TW','00679B','10']].forEach(([m, sy, t]) => put('symbols', { market:m, symbol:sy, target_pct:t }));
-  [['cf_salary','薪資收入','income','85000','','1'],['cf_side','老公家用','income','','','4'],
+  [['cf_salary','薪資收入','income','85000','','1'],['cf_side','家用收入','income','','','4'],
    ['cf_passive','被動收入（股利＋借券）','income','','passive','5'],['cf_mortgage','房貸','expense','28000','','11'],['cf_loan_int','借款利息','expense','','','12'],
    ['cf_inv_mortgage','理財房貸','expense','','loan_interest','13'],['cf_insurance','保險','expense','6500','','14']]
     .forEach(([id, name, type, amt, auto, sort]) => put('cf_items', { id, name, type, default_amount: amt, auto, sort, active: '' }));
