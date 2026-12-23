@@ -727,7 +727,7 @@ function pageHome() {
     </div>` : ''}
     <p class="hint">利息覆蓋率＝被動收入 ÷ 利息；還款覆蓋率＝被動收入 ÷ 還款（含本金）。≥ 1 代表被動收入付得起。寬限期內還款額就是利息。${L.intUnknown ? '<br><span class="up">*</span> 有月份的還款已含本金、但沒有利息拆分，暫以還款額計，利息覆蓋率會偏低；之後在還款表補上利息即可。' : ''}淨資產只扣投資用借款，房貸不扣（房子不計入資產）。</p></section>` : '';
 
-  return dupBox + alertBox + hero + `<div class="grid2">${dailyCard()}${allocCard}</div>` + tickerCard(r) + investCard + plCard + loanCard + cashCard;   // 總資產／淨資產曲線放上方，可投資餘額移到最下面
+  return dupBox + alertBox + hero + `<div class="grid2">${dailyCard()}${allocCard}</div>` + investCard + plCard + loanCard + cashCard + tickerCard(r);   // 總資產／淨資產曲線放上方；可投資餘額、逐檔目標與再平衡放最下面
 }
 
 function investChart(iv) {
@@ -1181,6 +1181,10 @@ function dailyCard() {
     const last = pts[pts.length - 1];
     g += `<path d="${line('v')}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>`;
     g += `<path d="${line('n')}" fill="none" stroke="var(--warn)" stroke-width="2" stroke-linejoin="round"/>`;
+    // 每天一個點；點很密（區間長）時自動縮小，避免糊成一條粗線
+    const gap = (W - L - Rr) / (pts.length - 1), dr = Math.min(3, gap * 0.3);
+    if (dr >= 1) pts.forEach((p, i) => { if (i === pts.length - 1) return;
+      g += `<circle cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${dr.toFixed(1)}" fill="var(--accent)"/>` + (p.n != null ? `<circle cx="${x(i).toFixed(1)}" cy="${y(p.n).toFixed(1)}" r="${dr.toFixed(1)}" fill="var(--warn)"/>` : ''); });
     g += `<circle cx="${x(pts.length-1)}" cy="${y(last.v)}" r="4" fill="var(--accent)"/>` + (last.n != null ? `<circle cx="${x(pts.length-1)}" cy="${y(last.n)}" r="4" fill="var(--warn)"/>` : '');
     pts.forEach((p, i) => { g += `<rect x="${(x(i) - (W - L - Rr) / (pts.length - 1) / 2).toFixed(1)}" y="${Tp}" width="${((W - L - Rr) / (pts.length - 1)).toFixed(1)}" height="${H - Tp - B}" fill="transparent"><title>${p.date}　總資產 ${money(p.v)}${p.n != null ? '　淨資產 ' + money(p.n) : ''}</title></rect>`; });
     g += `<text x="${L}" y="${H-8}" font-size="11" fill="var(--muted)">${pts[0].date.slice(5).replace('-','/')}</text><text x="${W-Rr}" y="${H-8}" text-anchor="end" font-size="11" fill="var(--muted)">${last.date.slice(5).replace('-','/')}</text>`;
