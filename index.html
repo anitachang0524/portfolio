@@ -98,6 +98,16 @@ main{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px
 .row .r .t{font-weight:600}
 .row.total{font-weight:700}
 .row .s.up{color:var(--up)} .row .s.down{color:var(--down)}
+/* 年度損益對比：欄寬平均分配，手機不左右捲動；年度多時手機顯示 3 年、桌機 6 年 */
+table.yr{min-width:0;table-layout:fixed}
+table.yr th:first-child,table.yr td:first-child{width:96px;white-space:normal;padding-left:0}
+table.yr th{font-size:13px;color:var(--fg);font-weight:600;vertical-align:bottom}
+table.yr th .now{display:block;font-size:11px;font-weight:500;color:var(--accent)}
+table.yr td{font-size:14px}
+table.yr tr.sum td{border-top:1px solid var(--muted);font-size:15px;padding-top:10px}
+@media (max-width:699px){table.yr .old{display:none}table.yr{table-layout:auto}table.yr th:first-child,table.yr td:first-child{width:80px;white-space:nowrap}table.yr th,table.yr td{padding-left:6px;padding-right:0}table.yr td{font-size:13px;letter-spacing:-.01em}table.yr tr.sum td{font-size:13.5px;letter-spacing:-.02em}}
+@media (min-width:700px){table.yr th:first-child,table.yr td:first-child{width:160px}.yrnav.few{display:none}}
+.yrnav{display:flex;justify-content:space-between;margin-bottom:8px}
 /* 持股卡片 */
 .hsum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .hsum .k{font-size:12px;color:var(--muted)}
@@ -699,7 +709,7 @@ function pageHome() {
   const usd = r.holdings.filter(h => h.market === 'US');
   const usdCost = usd.reduce((a,h) => a + h.cost, 0), usdMv = usd.reduce((a,h) => a + h.mv, 0), usdUn = usd.reduce((a,h) => a + h.unreal, 0), usdRe = usd.reduce((a,h) => a + h.realized, 0);
   const usdDiv = r.dividends.filter(d => d.kind !== 'fund' && d.market === 'US').reduce((a,d) => a + d.net, 0);
-  const plCard = `<section class="card"><h2>損益明細<span class="sub">新台幣，目前匯率</span></h2>
+  const plCard = `<section class="card"><h2>損益明細<span class="sub">持有至今累計，新台幣</span></h2>
     <div class="tblwrap"><table><thead><tr><th>類別</th><th>持有成本</th><th>市值</th><th>未實現</th><th>已實現</th><th>配息</th><th>借券</th><th>總損益</th><th>報酬率</th><th>年化</th></tr></thead>
     <tbody>${p.map(x => plRow(x)).join('')}${plRow(s, true)}</tbody></table></div>
     ${usd.length ? `<p class="hint">美股原幣：成本 ${money(usdCost,'USD')}，市值 ${money(usdMv,'USD')}，未實現 <span class="${cls(usdUn)}">${signed(usdUn,'USD')}</span>，已實現 <span class="${cls(usdRe)}">${signed(usdRe,'USD')}</span>，配息 ${money(usdDiv,'USD')}</p>` : ''}
@@ -727,7 +737,11 @@ function pageHome() {
     </div>` : ''}
     <p class="hint">利息覆蓋率＝被動收入 ÷ 利息；還款覆蓋率＝被動收入 ÷ 還款（含本金）。≥ 1 代表被動收入付得起。寬限期內還款額就是利息。${L.intUnknown ? '<br><span class="up">*</span> 有月份的還款已含本金、但沒有利息拆分，暫以還款額計，利息覆蓋率會偏低；之後在還款表補上利息即可。' : ''}淨資產只扣投資用借款，房貸不扣（房子不計入資產）。</p></section>` : '';
 
+<<<<<<< Updated upstream
   return dupBox + alertBox + hero + `<div class="grid2">${dailyCard()}${splitCard()}</div>` + allocCard + investCard + plCard + loanCard + cashCard + tickerCard(r);   // 總資產／淨資產曲線放上方；可投資餘額、逐檔目標與再平衡放最下面
+=======
+  return dupBox + alertBox + hero + `<div class="grid2">${dailyCard()}${allocCard}</div>` + splitCard() + investCard + yearlyCard(r) + plCard + loanCard + cashCard + tickerCard(r);   // 總資產／淨資產曲線放上方；可投資餘額、逐檔目標與再平衡放最下面
+>>>>>>> Stashed changes
 }
 
 function investChart(iv) {
@@ -1337,6 +1351,35 @@ async function ensureSnapshots() {
   }
 }
 
+/** 年度損益：市場漲跌取年底存檔（今年取即時），配息、借券、權益補償依入帳日，利息只算投資用借款（今年算到本月） */
+function yearlyPL(r) {
+  const cy = curYear(), cm = today().slice(0, 7), inc = {};
+  incomeByYear(r).forEach(g => inc[g.year] = g);
+  const list = rows('snapshots').filter(s => Number(s.year) < cy && !blank(s.market_pl) && !blank(s.mv_begin)).map(s => ({ year: Number(s.year), market: num(s.market_pl) }));
+  const lv = withGrowth(computeAsOf(r, today(), {}, rateOf), cy);
+  list.push({ year: cy, market: Math.abs(lv.market_pl) < 3 ? 0 : lv.market_pl, live: true });   // 存檔市值取整數，差一兩元只是進位
+  return list.sort((a, b) => a.year - b.year).map(x => {
+    const g = inc[x.year] || {};
+    const ms = Array.from({ length: 12 }, (_, i) => `${x.year}-${pad(i + 1)}`).filter(m => m <= cm);
+    const int = r.loans.filter(l => l.kind === 'invest').reduce((s, l) => s + ms.reduce((a, m) => a + (l.intOf(m) ?? l.payOf(m)), 0), 0);
+    const o = { ...x, market: Math.round(x.market), div: Math.round((g.tw || 0) + (g.us || 0) + (g.fund || 0)), lend: Math.round(g.lend || 0), comp: Math.round(g.comp || 0), int: -Math.round(int) };
+    o.total = o.market + o.div + o.lend + o.comp + o.int;
+    return o;
+  });
+}
+function yearlyCard(r) {
+  const all = yearlyPL(r), N = 6, M = 3;
+  const end = Math.min(all.length, Math.max(Math.min(M, all.length), all.length - (UI.yrBack || 0))), view = all.slice(Math.max(0, end - N), end);
+  const old = i => i < view.length - M ? ' class="old"' : '';
+  const row = (label, k, color) => `<tr><td>${label}</td>${view.map((g, i) => `<td${old(i)}>${color ? `<span class="${cls(g[k])}">${signed(g[k])}</span>` : signed(g[k])}</td>`).join('')}</tr>`;
+  const nav = all.length > M ? `<div class="yrnav${all.length <= N ? ' few' : ''}"><button class="btn sm" data-yrback="1" ${end <= M ? 'disabled' : ''}>較早</button><button class="btn sm" data-yrback="-1" ${end >= all.length ? 'disabled' : ''}>較新</button></div>` : '';
+  return `<section class="card" id="yearlyPL"><h2>年度損益對比<span class="sub">新台幣</span></h2>${nav}
+    <table class="yr"><thead><tr><th>項目</th>${view.map((g, i) => `<th${old(i)}>${g.live ? '<span class="now">至今</span>' : ''}${g.year}</th>`).join('')}</tr></thead><tbody>
+    ${row('市場漲跌', 'market', 1)}${row('配息', 'div')}${row('借券收入', 'lend')}${row('權益補償', 'comp')}${row('投資借款利息', 'int')}
+    ${row('合計', 'total', 1).replace('<tr>', '<tr class="sum">')}</tbody></table>
+    <p class="hint">利息只算投資用借款，不含房貸；今年算到本月。</p></section>`;
+}
+
 function incomeByYear(r) {
   const Y = {};
   const get = y => Y[y] || (Y[y] = { year: y, tw: 0, us: 0, fund: 0, lend: 0, comp: 0, ded: 0, items: {} });
@@ -1921,7 +1964,7 @@ async function doRefresh() {
 
 /* ================= 事件 ================= */
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-cfv],[data-cfy],[data-cfm],[data-drange],[data-split],[data-theme-set],[data-tab],[data-act],[data-new],[data-edit],[data-hold],[data-recf],[data-incyear],[data-snapnew],[data-snap],[data-seg],[data-adjust],[data-flow],[data-sym],[data-close]');
+  const b = e.target.closest('[data-yrback],[data-cfv],[data-cfy],[data-cfm],[data-drange],[data-split],[data-theme-set],[data-tab],[data-act],[data-new],[data-edit],[data-hold],[data-recf],[data-incyear],[data-snapnew],[data-snap],[data-seg],[data-adjust],[data-flow],[data-sym],[data-close]');
   if (!b) return;
   if (b.dataset.close && e.target !== b) return;
   if (b.dataset.close) return closeForm();
@@ -1931,6 +1974,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.drange) { UI.dailyRange = b.dataset.drange; return render(); }
   if (b.dataset.split) { UI.splitTab = b.dataset.split; return render(); }
   if (b.dataset.themeSet) { lsSet('pf_theme', b.dataset.themeSet); applyTheme(); return render(); }
+  if (b.dataset.yrback) { UI.yrBack = Math.max(0, (UI.yrBack || 0) + Number(b.dataset.yrback)); render(); return; }
   if (b.dataset.tab) { UI.tab = b.dataset.tab; render(); window.scrollTo(0, 0); return; }
   if (b.dataset.hold) { UI.holdTab = b.dataset.hold; return render(); }
   if (b.dataset.recf) { UI.recFilter = b.dataset.recf; return render(); }
