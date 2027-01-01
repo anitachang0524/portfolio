@@ -105,6 +105,9 @@ table.yr th{font-size:13px;color:var(--fg);font-weight:600;vertical-align:bottom
 table.yr th .now{display:block;font-size:11px;font-weight:500;color:var(--accent)}
 table.yr td{font-size:14px}
 table.yr tr.sum td,table.yr tr.ret td{border-bottom:0}
+table.yr tr.hasnote td{border-bottom:0;padding-bottom:0}
+@media (max-width:699px){table.yr tr.hasnote.wide td{border-bottom:1px solid var(--line);padding-bottom:8px}}
+table.yr tr.note td{font-size:11.5px;color:var(--muted);padding-top:2px}
 table.yr tr.ret td{font-weight:600;padding-top:2px}
 table.yr tr.sum td{border-top:1px solid var(--muted);font-size:15px;padding-top:10px}
 @media (max-width:699px){table.yr .old{display:none}table.yr{table-layout:auto}table.yr th:first-child,table.yr td:first-child{width:80px;white-space:nowrap}table.yr th,table.yr td{padding-left:6px;padding-right:0}table.yr td{font-size:13px;letter-spacing:-.01em}table.yr tr.sum td{font-size:13.5px;letter-spacing:-.02em}}
@@ -1373,6 +1376,7 @@ function yearlyPL(r) {
     const o = { ...x, market: Math.round(x.market), div: Math.round((g.tw || 0) + (g.us || 0) + (g.fund || 0)), lend: Math.round(g.lend || 0), comp: Math.round(g.comp || 0), int: -Math.round(int) };
     o.total = o.market + o.div + o.lend + o.comp + o.int;
     const w = weightedInvest(r, x.year), base = x.begin + (w || 0);
+    const rz = kv('params')['realized_' + x.year]; o.realized = blank(rz) ? null : num(rz);   // 只供說明：已含在市場漲跌內，不加進合計
     o.ret = w == null || x.begin <= 0 || base <= 0 ? null : o.total / base;   // 沒有年初市值或本金不合理時不顯示
     return o;
   });
@@ -1383,9 +1387,11 @@ function yearlyCard(r) {
   const old = i => i < view.length - M ? ' class="old"' : '';
   const row = (label, k, color) => `<tr><td>${label}</td>${view.map((g, i) => `<td${old(i)}>${color ? `<span class="${cls(g[k])}">${signed(g[k])}</span>` : signed(g[k])}</td>`).join('')}</tr>`;
   const nav = all.length > M ? `<div class="yrnav${all.length <= N ? ' few' : ''}"><button class="btn sm" data-yrback="1" ${end <= M ? 'disabled' : ''}>較早</button><button class="btn sm" data-yrback="-1" ${end >= all.length ? 'disabled' : ''}>較新</button></div>` : '';
+  const hasRz = view.some(g => g.realized != null), rzOld = !view.slice(-M).some(g => g.realized != null);   // 手機看得到的年度都沒有資料時，手機不顯示這行
+  const rzRow = hasRz ? `<tr class="note${rzOld ? ' old' : ''}"><td>已含已實現${view.some(g => g.realized < 0) ? '損益' : '獲利'}</td>${view.map((g, i) => `<td${old(i)}>${g.realized == null ? '' : g.realized < 0 ? signed(g.realized) : money(g.realized)}</td>`).join('')}</tr>` : '';
   return `<section class="card" id="yearlyPL"><h2>年度損益對比<span class="sub">新台幣</span></h2>${nav}
     <table class="yr"><thead><tr><th>項目</th>${view.map((g, i) => `<th${old(i)}>${g.live ? '<span class="now">至今</span>' : ''}${g.year}</th>`).join('')}</tr></thead><tbody>
-    ${row('市場漲跌', 'market', 1)}${row('配息', 'div')}${row('借券收入', 'lend')}${row('權益補償', 'comp')}${row('投資借款利息', 'int')}
+    ${hasRz ? row('市場漲跌', 'market', 1).replace('<tr>', `<tr class="hasnote${rzOld ? ' wide' : ''}">`) : row('市場漲跌', 'market', 1)}${rzRow}${row('配息', 'div')}${row('借券收入', 'lend')}${row('權益補償', 'comp')}${row('投資借款利息', 'int')}
     ${row('合計', 'total', 1).replace('<tr>', '<tr class="sum">')}
     <tr class="ret"><td>獲利率</td>${view.map((g, i) => `<td${old(i)}>${g.ret == null ? '<span class="muted">—</span>' : `<span class="${cls(g.ret)}">${spct(g.ret)}</span>`}</td>`).join('')}</tr></tbody></table>
     <p class="hint">利息只算投資用借款，不含房貸；今年算到本月。<br>獲利率＝合計（已扣借款利息）÷ 平均投入本金，越晚投入的錢算得越少；今年是至今，未年化。</p></section>`;
